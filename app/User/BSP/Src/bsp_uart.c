@@ -18,6 +18,17 @@ static lwrb_t s_tx_rb;
 
 static volatile uint16_t s_rx_old_pos = 0U;
 static volatile size_t s_dma_tx_len = 0U; /* > 0 同时表示 DMA TX 正在发送中 */
+static volatile uint32_t s_rx_drop_cnt = 0U;
+static volatile uint32_t s_tx_drop_cnt = 0U;
+
+static void uart_rx_push(const uint8_t *data, size_t len)
+{
+  size_t written = lwrb_write(&s_rx_rb, data, len);
+  if (written < len)
+  {
+    s_rx_drop_cnt += (uint32_t)(len - written);
+  }
+}
 
 static void uart_tx_kick(void)
 {
@@ -69,6 +80,10 @@ uint32_t bsp_uart_write(const uint8_t *data, uint32_t len)
   }
 
   size_t written = lwrb_write(&s_tx_rb, data, len);
+  if (written < len)
+  {
+    s_tx_drop_cnt += (uint32_t)(len - written);
+  }
   if (written > 0U)
   {
     uart_tx_kick();
@@ -127,15 +142,15 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 
   if (Size > s_rx_old_pos)
   {
-    lwrb_write(&s_rx_rb, &s_dma_rx_buf[s_rx_old_pos], (size_t)(Size - s_rx_old_pos));
+    uart_rx_push(&s_dma_rx_buf[s_rx_old_pos], (size_t)(Size - s_rx_old_pos));
   }
   else
   {
     /* DMA 循环模式绕回数组开头，分两段拷贝进接收环形缓冲区 */
-    lwrb_write(&s_rx_rb, &s_dma_rx_buf[s_rx_old_pos], (size_t)(sizeof(s_dma_rx_buf) - s_rx_old_pos));
+    uart_rx_push(&s_dma_rx_buf[s_rx_old_pos], (size_t)(sizeof(s_dma_rx_buf) - s_rx_old_pos));
     if (Size > 0U)
     {
-      lwrb_write(&s_rx_rb, &s_dma_rx_buf[0], (size_t)Size);
+      uart_rx_push(&s_dma_rx_buf[0], (size_t)Size);
     }
   }
 
@@ -157,6 +172,16 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
   }
 
   uart_tx_kick();
+}
+
+uint32_t bsp_uart_get_rx_drop_count(void)
+{
+  return s_rx_drop_cnt;
+}
+
+uint32_t bsp_uart_get_tx_drop_count(void)
+{
+  return s_tx_drop_cnt;
 }
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
