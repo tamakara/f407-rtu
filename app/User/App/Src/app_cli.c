@@ -21,14 +21,16 @@ static int cmd_info(int argc, char *argv[])
   (void)argv;
   bsp_uart_printf("Device  : f407-rtu (STM32F407ZGT6)\r\n");
   bsp_uart_printf("Build   : %s %s\r\n", __DATE__, __TIME__);
-  bsp_uart_printf("Clock   : SYSCLK=%lu Hz, PCLK1=%lu Hz, PCLK2=%lu Hz\r\n",
-                  (unsigned long)SystemCoreClock,
-                  (unsigned long)HAL_RCC_GetPCLK1Freq(),
-                  (unsigned long)HAL_RCC_GetPCLK2Freq());
+  bsp_uart_printf(
+      "Clock   : SYSCLK=%lu Hz, PCLK1=%lu Hz, PCLK2=%lu Hz\r\n",
+      (unsigned long)SystemCoreClock,
+      (unsigned long)HAL_RCC_GetPCLK1Freq(),
+      (unsigned long)HAL_RCC_GetPCLK2Freq());
   bsp_uart_printf("Uptime  : %lu ms\r\n", (unsigned long)HAL_GetTick());
-  bsp_uart_printf("UART    : rx_drop=%lu, tx_drop=%lu\r\n",
-                  (unsigned long)bsp_uart_get_rx_drop_count(),
-                  (unsigned long)bsp_uart_get_tx_drop_count());
+  bsp_uart_printf(
+      "UART    : rx_drop=%lu, tx_drop=%lu\r\n",
+      (unsigned long)bsp_uart_get_rx_drop_count(),
+      (unsigned long)bsp_uart_get_tx_drop_count());
   return 0;
 }
 
@@ -96,11 +98,12 @@ static const cli_cmd_t s_cmd_table[] = {
 
 void app_cli_init(void)
 {
-  (void)cli_init(&s_cli,
-                 s_cmd_table,
-                 sizeof(s_cmd_table) / sizeof(s_cmd_table[0]),
-                 bsp_uart_printf,
-                 "rtu> ");
+  (void)cli_init(
+      &s_cli,
+      s_cmd_table,
+      sizeof(s_cmd_table) / sizeof(s_cmd_table[0]),
+      bsp_uart_printf,
+      "rtu> ");
 }
 
 void app_cli_poll(void)

@@ -68,11 +68,12 @@ static void cli_exec_line(cli_shell_t *cli)
   cli->printf_fn("Unknown command: '%s'. Type 'help' for list.\r\n", argv[0]);
 }
 
-bool cli_init(cli_shell_t *cli,
-              const cli_cmd_t *cmd_table,
-              size_t cmd_count,
-              cli_printf_fn_t printf_fn,
-              const char *prompt)
+bool cli_init(
+    cli_shell_t *cli,
+    const cli_cmd_t *cmd_table,
+    size_t cmd_count,
+    cli_printf_fn_t printf_fn,
+    const char *prompt)
 {
   if (cli == NULL || cmd_table == NULL || printf_fn == NULL)
   {
@@ -100,9 +101,10 @@ void cli_print_help(const cli_shell_t *cli)
   cli->printf_fn("Available commands:\r\n");
   for (size_t i = 0U; i < cli->cmd_count; i++)
   {
-    cli->printf_fn("  %-10s - %s\r\n",
-                   cli->cmd_table[i].name,
-                   (cli->cmd_table[i].help != NULL) ? cli->cmd_table[i].help : "");
+    cli->printf_fn(
+        "  %-10s - %s\r\n",
+        cli->cmd_table[i].name,
+        (cli->cmd_table[i].help != NULL) ? cli->cmd_table[i].help : "");
   }
 }
 
