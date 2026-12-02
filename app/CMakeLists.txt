@@ -45,15 +45,15 @@ file(GLOB USER_APP_SOURCES CONFIGURE_DEPENDS "User/App/Src/*.c")
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths
-    USER_BSP_SOURCES
-    USER_DRIVER_SOURCES
-    USER_MIDDLEWARE_SOURCES
-    USER_APP_SOURCES
 )
 
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    ${USER_BSP_SOURCES}
+    ${USER_DRIVER_SOURCES}
+    ${USER_MIDDLEWARE_SOURCES}
+    ${USER_APP_SOURCES}
 )
 
 # Add include paths
