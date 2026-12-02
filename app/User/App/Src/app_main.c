@@ -2,6 +2,7 @@
 #include "app_cli.h"
 #include "bsp_led.h"
 #include "bsp_uart.h"
+#include "drv_spi_flash.h"
 #include "main.h"
 
 static uint32_t s_last_tick = 0U;
@@ -9,6 +10,7 @@ static uint32_t s_last_tick = 0U;
 void app_init(void)
 {
   bsp_uart_init();
+  (void)drv_spi_flash_init();
   bsp_led_off(BSP_LED_0);
   bsp_led_off(BSP_LED_1);
 

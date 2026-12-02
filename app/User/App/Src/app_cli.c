@@ -4,6 +4,7 @@
 #include "bsp_uart.h"
 #include "cli_shell.h"
 #include "drv_at24c02.h"
+#include "drv_spi_flash.h"
 #include "main.h"
 #include <stdlib.h>
 #include <string.h>
@@ -101,7 +102,11 @@ static int cmd_i2c(int argc, char *argv[])
         const char *hint = "";
         if (addr == 0x50U)
         {
-          hint = " (24C02 EEPROM)";
+          hint = " (24C02N EEPROM)";
+        }
+        else if (addr >= 0x51U && addr <= 0x57U)
+        {
+          hint = " (24C02N alias)";
         }
         else if (addr == 0x68U)
         {
@@ -134,7 +139,8 @@ static int cmd_eeprom(int argc, char *argv[])
 {
   if (argc >= 2 && strcmp(argv[1], "test") == 0)
   {
-    /* 从跨页地址 0x05 写入 16 字节（同时跨越 0x08 与 0x10 两个 8 字节页边界） */
+    /* 从跨页地址 0x05 写入 16 字节（同时跨越 0x08 与 0x10 两个 8 字节页边界）
+     */
     const uint8_t test_addr = 0x05U;
     const uint8_t guard_before[5] = {0xAAU, 0x55U, 0xAAU, 0x55U, 0xAAU};
     const uint8_t write_data[16] = "F407-RTU-24C02!!";
@@ -160,7 +166,8 @@ static int cmd_eeprom(int argc, char *argv[])
 
     if (memcmp(guard_before, guard_check, sizeof(guard_before)) != 0)
     {
-      bsp_uart_printf("EEPROM FAIL: page wrap-around corrupted 0x00..0x04!\r\n");
+      bsp_uart_printf(
+          "EEPROM FAIL: page wrap-around corrupted 0x00..0x04!\r\n");
       return -1;
     }
     if (memcmp(write_data, read_back, sizeof(write_data)) != 0)
@@ -169,8 +176,9 @@ static int cmd_eeprom(int argc, char *argv[])
       return -1;
     }
 
-    bsp_uart_printf("EEPROM PASS: 16B cross-page write@0x%02X verified (guard intact)\r\n",
-                    test_addr);
+    bsp_uart_printf(
+        "EEPROM PASS: 16B cross-page write@0x%02X verified (guard intact)\r\n",
+        test_addr);
     return 0;
   }
 
@@ -208,6 +216,189 @@ static int cmd_eeprom(int argc, char *argv[])
   return -1;
 }
 
+static int cmd_flash(int argc, char *argv[])
+{
+  if (argc == 2 && strcmp(argv[1], "id") == 0)
+  {
+    uint8_t id[3] = {0};
+    if (!drv_spi_flash_read_jedec_id(id))
+    {
+      bsp_uart_printf("FLASH FAIL: SPI read JEDEC ID failed\r\n");
+      return -1;
+    }
+
+    const char *mfr = "Unknown";
+    if (id[0] == 0xEFU)
+    {
+      mfr = "Winbond (W25Qxx)";
+    }
+    else if (id[0] == 0xC8U)
+    {
+      mfr = "GigaDevice (GD25Qxx)";
+    }
+    else if (id[0] == 0x68U)
+    {
+      mfr = "Boya (BY25Qxx)";
+    }
+    else if (id[0] == 0x5EU)
+    {
+      mfr = "Zbit (ZB25VQxx)";
+    }
+    else if (id[0] == 0x85U)
+    {
+      mfr = "Puya (P25Qxx)";
+    }
+    else if (id[0] == 0x52U)
+    {
+      mfr = "RC25Qxx (Compatible)";
+    }
+    else if (id[0] == 0x20U)
+    {
+      mfr = "XMC/Micron";
+    }
+    else if (id[0] == 0xBAU || id[0] == 0x0BU)
+    {
+      mfr = "XTX/Compatible";
+    }
+
+    uint32_t cap_bytes = (id[2] >= 10U && id[2] <= 28U) ? (1UL << id[2]) : 0UL;
+    bsp_uart_printf(
+        "JEDEC ID : %02X %02X %02X (%s)\r\n",
+        id[0],
+        id[1],
+        id[2],
+        mfr);
+    if (cap_bytes >= (1024UL * 1024UL))
+    {
+      bsp_uart_printf(
+          "Capacity : %lu MB (%lu bytes)\r\n",
+          (unsigned long)(cap_bytes / (1024UL * 1024UL)),
+          (unsigned long)cap_bytes);
+    }
+    else
+    {
+      bsp_uart_printf(
+          "Capacity : %lu bytes (raw cap=0x%02X)\r\n",
+          (unsigned long)cap_bytes,
+          id[2]);
+    }
+    return 0;
+  }
+
+  if (argc == 2 && strcmp(argv[1], "test") == 0)
+  {
+    /* 使用尾部预留测试扇区，跨 256 字节页边界 0x00FF0100 写入 300 字节 */
+    const uint32_t sector_addr = 0x00FF0000UL;
+    const uint32_t test_addr = 0x00FF00C0UL;
+    static uint8_t tx_buf[300];
+    static uint8_t rx_buf[300];
+    uint8_t guard[16];
+
+    uint32_t t0 = HAL_GetTick();
+    if (!drv_spi_flash_erase_sector_4k(sector_addr))
+    {
+      bsp_uart_printf("FLASH FAIL: 4KB sector erase failed\r\n");
+      return -1;
+    }
+    uint32_t erase_ms = HAL_GetTick() - t0;
+
+    /* 验证擦除后全为 0xFF */
+    if (!drv_spi_flash_read(test_addr, rx_buf, sizeof(rx_buf)))
+    {
+      bsp_uart_printf("FLASH FAIL: post-erase read failed\r\n");
+      return -1;
+    }
+    for (uint32_t i = 0U; i < sizeof(rx_buf); i++)
+    {
+      if (rx_buf[i] != 0xFFU)
+      {
+        bsp_uart_printf(
+            "FLASH FAIL: not 0xFF after erase at offset %lu (0x%02X)\r\n",
+            (unsigned long)i,
+            rx_buf[i]);
+        return -1;
+      }
+    }
+
+    for (uint32_t i = 0U; i < sizeof(tx_buf); i++)
+    {
+      tx_buf[i] = (uint8_t)((i * 7U + 0x35U) & 0xFFU);
+    }
+
+    uint32_t t1 = HAL_GetTick();
+    if (!drv_spi_flash_write(test_addr, tx_buf, sizeof(tx_buf)))
+    {
+      bsp_uart_printf("FLASH FAIL: cross-page write failed\r\n");
+      return -1;
+    }
+    uint32_t write_ms = HAL_GetTick() - t1;
+
+    if (!drv_spi_flash_read(sector_addr, guard, sizeof(guard)) ||
+        !drv_spi_flash_read(test_addr, rx_buf, sizeof(rx_buf)))
+    {
+      bsp_uart_printf("FLASH FAIL: verify read failed\r\n");
+      return -1;
+    }
+
+    /* 检查页首 0x00FF0000..0x00FF000F 未被页回绕踩坏 */
+    for (uint32_t i = 0U; i < sizeof(guard); i++)
+    {
+      if (guard[i] != 0xFFU)
+      {
+        bsp_uart_printf(
+            "FLASH FAIL: page wrap-around corrupted sector head!\r\n");
+        return -1;
+      }
+    }
+
+    if (memcmp(tx_buf, rx_buf, sizeof(tx_buf)) != 0)
+    {
+      bsp_uart_printf("FLASH FAIL: 300B read-back mismatch!\r\n");
+      return -1;
+    }
+
+    bsp_uart_printf(
+        "FLASH PASS: erase4K=%lu ms, write300B(cross-256B-page)=%lu ms, "
+        "verified OK!\r\n",
+        (unsigned long)erase_ms,
+        (unsigned long)write_ms);
+    return 0;
+  }
+
+  if (argc == 4 && strcmp(argv[1], "read") == 0)
+  {
+    unsigned long addr = strtoul(argv[2], NULL, 0);
+    unsigned long len = strtoul(argv[3], NULL, 0);
+    if (len == 0UL || len > 64UL)
+    {
+      bsp_uart_printf("Invalid len (1..64)\r\n");
+      return -1;
+    }
+
+    uint8_t buf[64];
+    if (!drv_spi_flash_read((uint32_t)addr, buf, (uint32_t)len))
+    {
+      bsp_uart_printf("FLASH read failed\r\n");
+      return -1;
+    }
+
+    bsp_uart_printf("FLASH[0x%06lX..0x%06lX]:", addr, addr + len - 1UL);
+    for (unsigned long i = 0UL; i < len; i++)
+    {
+      if ((i % 16UL) == 0UL)
+      {
+        bsp_uart_printf("\r\n  ");
+      }
+      bsp_uart_printf("%02X ", buf[i]);
+    }
+    bsp_uart_printf("\r\n");
+    return 0;
+  }
+
+  bsp_uart_printf("Usage: flash id | flash test | flash read <addr> <len>\r\n");
+  return -1;
+}
+
 static int cmd_reboot(int argc, char *argv[])
 {
   (void)argc;
@@ -224,6 +415,9 @@ static const cli_cmd_t s_cmd_table[] = {
     {"led", "Control LED: led <0|1> <on|off|toggle>", cmd_led},
     {"i2c", "I2C1 tools: i2c <scan|recover>", cmd_i2c},
     {"eeprom", "24C02 tools: eeprom test | read <addr> <len>", cmd_eeprom},
+    {"flash",
+     "SPI Flash tools: flash id | test | read <addr> <len>",
+     cmd_flash},
     {"reboot", "Trigger software reset", cmd_reboot},
 };
 
