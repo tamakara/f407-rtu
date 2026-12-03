@@ -18,4 +18,14 @@ void app_rtos_print_ps(void);
 void app_rtos_on_stack_overflow(const char *task_name);
 void app_rtos_on_malloc_failed(void);
 
+/* Step 7: 故障状态机、联合看门狗与崩溃黑匣子接口 */
+const char *app_rtos_get_fsm_state_str(void);
+void app_rtos_fault_print_status(void);
+void app_rtos_fault_inject_transient(void);
+void app_rtos_fault_inject_permanent(void);
+void app_rtos_fault_clear(void);
+bool app_rtos_fault_inject_deadlock(const char *target);
+void app_rtos_crash_dump(void);
+bool app_rtos_crash_clear(void);
+
 #endif /* APP_RTOS_H */

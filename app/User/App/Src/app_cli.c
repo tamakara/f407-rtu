@@ -3,8 +3,9 @@
 #include "app_rtos.h"
 #include "bsp_adc.h"
 #include "bsp_i2c.h"
-#include "bsp_led.h"
+#include "bsp_io.h"
 #include "bsp_uart.h"
+#include "bsp_wdg.h"
 #include "cli_shell.h"
 #include "drv_i2c_eeprom.h"
 #include "drv_spi_flash.h"
@@ -34,6 +35,10 @@ static int cmd_info(int argc, char *argv[])
       (unsigned long)HAL_RCC_GetPCLK1Freq(),
       (unsigned long)HAL_RCC_GetPCLK2Freq());
   bsp_uart_printf("Uptime  : %lu ms\r\n", (unsigned long)HAL_GetTick());
+  bsp_uart_printf("Reset   : %s (CSR=0x%08lX)\r\n",
+                  bsp_wdg_reset_cause_str(bsp_wdg_get_reset_cause()),
+                  (unsigned long)bsp_wdg_get_raw_csr());
+  bsp_uart_printf("FSM     : %s\r\n", app_rtos_get_fsm_state_str());
   bsp_uart_printf(
       "UART    : rx_drop=%lu, tx_drop=%lu\r\n",
       (unsigned long)bsp_uart_get_rx_drop_count(),
@@ -537,6 +542,92 @@ static int cmd_ps(int argc, char *argv[])
   return 0;
 }
 
+static __attribute__((noinline)) void trigger_intentional_hardfault(void)
+{
+  /* 故意读写未映射的非法 SRAM 空洞地址 0x20040000（F407 SRAM 止于 0x2001FFFF），
+   * 触发精确总线错误（PRECISERR + BFARVALID）升级为 HardFault，便于 addr2line 精确指向本行 */
+  volatile uint32_t *bad_ptr = (volatile uint32_t *)0x20040000UL;
+  volatile uint32_t dummy = *bad_ptr;
+  (void)dummy;
+  __DSB();
+}
+
+static int cmd_fault(int argc, char *argv[])
+{
+  if (argc == 1 || (argc == 2 && strcmp(argv[1], "status") == 0))
+  {
+    app_rtos_fault_print_status();
+    return 0;
+  }
+
+  if (argc == 2 && strcmp(argv[1], "transient") == 0)
+  {
+    app_rtos_fault_inject_transient();
+    bsp_uart_printf("Injected TRANSIENT fault (watch FAULT -> RECOVER -> RUN).\r\n");
+    return 0;
+  }
+
+  if (argc == 2 && strcmp(argv[1], "permanent") == 0)
+  {
+    app_rtos_fault_inject_permanent();
+    bsp_uart_printf("Injected PERMANENT fault (will retry 3x then latch in FAULT).\r\n");
+    return 0;
+  }
+
+  if (argc == 2 && strcmp(argv[1], "clear") == 0)
+  {
+    app_rtos_fault_clear();
+    bsp_uart_printf("Fault manually cleared -> RUN.\r\n");
+    return 0;
+  }
+
+  if (argc == 3 && strcmp(argv[1], "deadlock") == 0)
+  {
+    if (!app_rtos_fault_inject_deadlock(argv[2]))
+    {
+      bsp_uart_printf("Usage: fault deadlock <acq|comm|fsm|cli>\r\n");
+      return -1;
+    }
+    bsp_uart_printf("Injecting deadlock into task_%s! Expect IWDG reset in ~2s...\r\n", argv[2]);
+    return 0;
+  }
+
+  if (argc == 2 && strcmp(argv[1], "hardfault") == 0)
+  {
+    bsp_uart_printf("Triggering intentional HardFault (bad read @ 0x20040000)...\r\n");
+    HAL_Delay(20U); /* 确保串口把提示发出后再崩溃 */
+    trigger_intentional_hardfault();
+    return 0;
+  }
+
+  bsp_uart_printf(
+      "Usage: fault [status|transient|permanent|clear|deadlock <acq|comm|fsm|cli>|hardfault]\r\n");
+  return -1;
+}
+
+static int cmd_crash(int argc, char *argv[])
+{
+  if (argc == 1 || (argc == 2 && strcmp(argv[1], "dump") == 0))
+  {
+    app_rtos_crash_dump();
+    return 0;
+  }
+
+  if (argc == 2 && strcmp(argv[1], "clear") == 0)
+  {
+    if (app_rtos_crash_clear())
+    {
+      bsp_uart_printf("Crash black box erased.\r\n");
+      return 0;
+    }
+    bsp_uart_printf("Crash black box erase failed.\r\n");
+    return -1;
+  }
+
+  bsp_uart_printf("Usage: crash [dump|clear]\r\n");
+  return -1;
+}
+
 static int cmd_reboot(int argc, char *argv[])
 {
   (void)argc;
@@ -549,7 +640,7 @@ static int cmd_reboot(int argc, char *argv[])
 
 static const cli_cmd_t s_cmd_table[] = {
     {"help", "Show all commands", cmd_help},
-    {"info", "Show clocks, uptime and UART drop stats", cmd_info},
+    {"info", "Show clocks, reset cause, FSM, uptime & UART stats", cmd_info},
     {"ps", "Show FreeRTOS tasks, stack/heap watermark & 20ms jitter", cmd_ps},
     {"led", "Control LED: led <0|1> <on|off|toggle>", cmd_led},
     {"i2c", "I2C1 tools: i2c <scan|recover>", cmd_i2c},
@@ -559,6 +650,10 @@ static const cli_cmd_t s_cmd_table[] = {
      cmd_flash},
     {"adc", "ADC1 tools: adc | adc alpha <0.001~1.0>", cmd_adc},
     {"calib", "2-pt calib: calib show | reset <ch> | <ch> <x1> <mv1> <x2> <mv2>", cmd_calib},
+    {"fault",
+     "FSM & WDG: fault [status|transient|permanent|clear|deadlock <task>|hardfault]",
+     cmd_fault},
+    {"crash", "HardFault black box: crash [dump|clear]", cmd_crash},
     {"reboot", "Trigger software reset", cmd_reboot},
 };
 

@@ -22,6 +22,7 @@
 #include "stm32f4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "bsp_crash.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -89,7 +90,9 @@ void NMI_Handler(void)
 void HardFault_Handler(void)
 {
   /* USER CODE BEGIN HardFault_IRQn 0 */
-
+  uint32_t exc_return;
+  __asm volatile("mov %0, lr" : "=r"(exc_return));
+  bsp_crash_hardfault_capture(exc_return, __get_PSP(), __get_MSP());
   /* USER CODE END HardFault_IRQn 0 */
   while (1)
   {
