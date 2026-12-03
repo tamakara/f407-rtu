@@ -1,9 +1,11 @@
 #include "app_cli.h"
+#include "app_adc.h"
+#include "bsp_adc.h"
 #include "bsp_i2c.h"
 #include "bsp_led.h"
 #include "bsp_uart.h"
 #include "cli_shell.h"
-#include "drv_at24c02.h"
+#include "drv_i2c_eeprom.h"
 #include "drv_spi_flash.h"
 #include "main.h"
 #include <stdlib.h>
@@ -147,18 +149,18 @@ static int cmd_eeprom(int argc, char *argv[])
     uint8_t guard_check[5] = {0};
     uint8_t read_back[16] = {0};
 
-    if (!drv_at24c02_write(0x00U, guard_before, sizeof(guard_before)))
+    if (!drv_i2c_eeprom_write(0x00U, guard_before, sizeof(guard_before)))
     {
       bsp_uart_printf("EEPROM FAIL: write guard failed\r\n");
       return -1;
     }
-    if (!drv_at24c02_write(test_addr, write_data, sizeof(write_data)))
+    if (!drv_i2c_eeprom_write(test_addr, write_data, sizeof(write_data)))
     {
       bsp_uart_printf("EEPROM FAIL: cross-page write failed\r\n");
       return -1;
     }
-    if (!drv_at24c02_read(0x00U, guard_check, sizeof(guard_check)) ||
-        !drv_at24c02_read(test_addr, read_back, sizeof(read_back)))
+    if (!drv_i2c_eeprom_read(0x00U, guard_check, sizeof(guard_check)) ||
+        !drv_i2c_eeprom_read(test_addr, read_back, sizeof(read_back)))
     {
       bsp_uart_printf("EEPROM FAIL: read back failed\r\n");
       return -1;
@@ -186,14 +188,14 @@ static int cmd_eeprom(int argc, char *argv[])
   {
     unsigned long addr = strtoul(argv[2], NULL, 0);
     unsigned long len = strtoul(argv[3], NULL, 0);
-    if (len == 0UL || len > 64UL || (addr + len) > AT24C02_TOTAL_SIZE)
+    if (len == 0UL || len > 64UL || (addr + len) > I2C_EEPROM_TOTAL_SIZE)
     {
       bsp_uart_printf("Invalid range (addr+len <= 256, len 1..64)\r\n");
       return -1;
     }
 
     uint8_t buf[64];
-    if (!drv_at24c02_read((uint8_t)addr, buf, (uint16_t)len))
+    if (!drv_i2c_eeprom_read((uint8_t)addr, buf, (uint16_t)len))
     {
       bsp_uart_printf("EEPROM read failed\r\n");
       return -1;
@@ -399,6 +401,123 @@ static int cmd_flash(int argc, char *argv[])
   return -1;
 }
 
+static void cli_print_fixed3(const char *label, float val)
+{
+  int32_t scaled = (val >= 0.0f) ? (int32_t)(val * 1000.0f + 0.5f) : (int32_t)(val * 1000.0f - 0.5f);
+  const char *sign = (scaled < 0) ? "-" : "";
+  uint32_t abs_val = (scaled < 0) ? (uint32_t)(-scaled) : (uint32_t)scaled;
+  bsp_uart_printf("%s%s%lu.%03lu",
+                  label,
+                  sign,
+                  (unsigned long)(abs_val / 1000UL),
+                  (unsigned long)(abs_val % 1000UL));
+}
+
+static int cmd_adc(int argc, char *argv[])
+{
+  if (argc == 3 && strcmp(argv[1], "alpha") == 0)
+  {
+    float alpha = strtof(argv[2], NULL);
+    if (!app_adc_set_alpha(alpha))
+    {
+      bsp_uart_printf("Invalid alpha (valid range: 0.001 ~ 1.000)\r\n");
+      return -1;
+    }
+    cli_print_fixed3("IIR alpha set to ", app_adc_get_alpha());
+    bsp_uart_printf("\r\n");
+    return 0;
+  }
+
+  if (argc == 1 || (argc == 2 && strcmp(argv[1], "status") == 0))
+  {
+    static const char *const ch_names[BSP_ADC_CH_COUNT] = {
+        "CH0(PA5/AD1)", "CH1(PA6)    ", "CH2(PB0)    ", "CH3(PB1)    "};
+    bsp_adc_stats_t st = {0};
+    bsp_adc_get_stats(&st);
+
+    cli_print_fixed3("ADC1 @ 1kHz DMA Double-Buffer | IIR alpha=", app_adc_get_alpha());
+    bsp_uart_printf(" | HT=%lu TC=%lu OVR=%lu\r\n",
+                    (unsigned long)st.ht_cnt,
+                    (unsigned long)st.tc_cnt,
+                    (unsigned long)st.overrun_cnt);
+    bsp_uart_printf("Channel       RawAvg   IIR    RawPP   FltPP   Voltage(mV)\r\n");
+
+    for (uint8_t ch = 0U; ch < BSP_ADC_CH_COUNT; ch++)
+    {
+      app_adc_ch_data_t d = {0};
+      (void)app_adc_get_ch_data(ch, &d);
+      bsp_uart_printf("%s  %4u   %4u    %4u    %4u    %5ld mV\r\n",
+                      ch_names[ch],
+                      d.raw_avg,
+                      d.flt_latest,
+                      d.raw_pp,
+                      d.flt_pp,
+                      (long)d.voltage_mv);
+    }
+    return 0;
+  }
+
+  bsp_uart_printf("Usage: adc | adc alpha <0.001~1.0>\r\n");
+  return -1;
+}
+
+static int cmd_calib(int argc, char *argv[])
+{
+  if (argc == 2 && strcmp(argv[1], "show") == 0)
+  {
+    for (uint8_t ch = 0U; ch < BSP_ADC_CH_COUNT; ch++)
+    {
+      float k = 0.0f;
+      float b = 0.0f;
+      (void)app_adc_get_calib(ch, &k, &b);
+      bsp_uart_printf("CH%u: ", ch);
+      cli_print_fixed3("k=", k);
+      cli_print_fixed3(" mV/LSB, b=", b);
+      bsp_uart_printf(" mV\r\n");
+    }
+    return 0;
+  }
+
+  if (argc == 3 && strcmp(argv[1], "reset") == 0)
+  {
+    unsigned long ch = strtoul(argv[2], NULL, 0);
+    if (!app_adc_calib_reset((uint8_t)ch))
+    {
+      bsp_uart_printf("Invalid channel (0..3)\r\n");
+      return -1;
+    }
+    bsp_uart_printf("CH%lu calibration reset to default (3300mV / 4095).\r\n", ch);
+    return 0;
+  }
+
+  if (argc == 6)
+  {
+    unsigned long ch = strtoul(argv[1], NULL, 0);
+    float x1 = strtof(argv[2], NULL);
+    float mv1 = strtof(argv[3], NULL);
+    float x2 = strtof(argv[4], NULL);
+    float mv2 = strtof(argv[5], NULL);
+
+    if (!app_adc_calib_fit((uint8_t)ch, x1, mv1, x2, mv2))
+    {
+      bsp_uart_printf("Calibration failed (check ch 0..3 and x1 != x2)\r\n");
+      return -1;
+    }
+
+    float k = 0.0f;
+    float b = 0.0f;
+    (void)app_adc_get_calib((uint8_t)ch, &k, &b);
+    bsp_uart_printf("CH%lu calibrated: ", ch);
+    cli_print_fixed3("k=", k);
+    cli_print_fixed3(" mV/LSB, b=", b);
+    bsp_uart_printf(" mV\r\n");
+    return 0;
+  }
+
+  bsp_uart_printf("Usage: calib show | calib reset <ch> | calib <ch> <x1> <mv1> <x2> <mv2>\r\n");
+  return -1;
+}
+
 static int cmd_reboot(int argc, char *argv[])
 {
   (void)argc;
@@ -418,6 +537,8 @@ static const cli_cmd_t s_cmd_table[] = {
     {"flash",
      "SPI Flash tools: flash id | test | read <addr> <len>",
      cmd_flash},
+    {"adc", "ADC1 tools: adc | adc alpha <0.001~1.0>", cmd_adc},
+    {"calib", "2-pt calib: calib show | reset <ch> | <ch> <x1> <mv1> <x2> <mv2>", cmd_calib},
     {"reboot", "Trigger software reset", cmd_reboot},
 };
 
