@@ -16,8 +16,9 @@ typedef struct
 } app_adc_ch_data_t;
 
 bool app_adc_init(void);
-void app_adc_poll(void);
+bool app_adc_poll(void);
 bool app_adc_get_ch_data(uint8_t ch, app_adc_ch_data_t *out);
+void app_adc_get_all(app_adc_ch_data_t out[BSP_ADC_CH_COUNT]);
 bool app_adc_set_alpha(float alpha);
 float app_adc_get_alpha(void);
 bool app_adc_calib_fit(uint8_t ch, float x1, float mv1, float x2, float mv2);

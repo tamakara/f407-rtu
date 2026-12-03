@@ -14,6 +14,12 @@ static volatile uint8_t s_ready_half = 0U;
 static volatile uint32_t s_ht_cnt = 0U;
 static volatile uint32_t s_tc_cnt = 0U;
 static volatile uint32_t s_overrun_cnt = 0U;
+static bsp_adc_notify_cb_t s_notify_cb = NULL;
+
+void bsp_adc_set_notify_cb(bsp_adc_notify_cb_t cb)
+{
+  s_notify_cb = cb;
+}
 
 bool bsp_adc_init(void)
 {
@@ -90,6 +96,11 @@ void HAL_ADC_ConvHalfCpltCallback(ADC_HandleTypeDef *hadc)
   }
   s_ready_half = 1U;
   s_ht_cnt++;
+
+  if (s_notify_cb != NULL)
+  {
+    s_notify_cb();
+  }
 }
 
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
@@ -105,4 +116,9 @@ void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
   }
   s_ready_half = 2U;
   s_tc_cnt++;
+
+  if (s_notify_cb != NULL)
+  {
+    s_notify_cb();
+  }
 }

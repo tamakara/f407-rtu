@@ -2,10 +2,10 @@
 #include "signal_proc.h"
 #include <stddef.h>
 
-#define APP_ADC_DEFAULT_ALPHA 0.15f
+#define APP_ADC_DEFAULT_ALPHA 0.08f
 #define APP_ADC_DEFAULT_VREF_MV 3300.0f
 #define APP_ADC_MAX_CODE 4095.0f
-#define APP_ADC_PP_WINDOW_BLOCKS 16U /* 16 × 16 ms = 256 ms 统计一次噪声峰峰值 */
+#define APP_ADC_PP_WINDOW_BLOCKS 15U /* 15 × 20 ms = 300 ms 统计一次噪声峰峰值 */
 
 typedef struct
 {
@@ -69,12 +69,12 @@ bool app_adc_init(void)
   return bsp_adc_init();
 }
 
-void app_adc_poll(void)
+bool app_adc_poll(void)
 {
   uint16_t samples[BSP_ADC_HALF_SAMPLES][BSP_ADC_CH_COUNT];
   if (!bsp_adc_fetch_half(samples))
   {
-    return;
+    return false;
   }
 
   for (uint8_t ch = 0U; ch < BSP_ADC_CH_COUNT; ch++)
@@ -123,6 +123,8 @@ void app_adc_poll(void)
       ch_window_reset(ctx);
     }
   }
+
+  return true;
 }
 
 bool app_adc_get_ch_data(uint8_t ch, app_adc_ch_data_t *out)
@@ -133,6 +135,18 @@ bool app_adc_get_ch_data(uint8_t ch, app_adc_ch_data_t *out)
   }
   *out = s_ch[ch].data;
   return true;
+}
+
+void app_adc_get_all(app_adc_ch_data_t out[BSP_ADC_CH_COUNT])
+{
+  if (out == NULL)
+  {
+    return;
+  }
+  for (uint8_t ch = 0U; ch < BSP_ADC_CH_COUNT; ch++)
+  {
+    out[ch] = s_ch[ch].data;
+  }
 }
 
 bool app_adc_set_alpha(float alpha)

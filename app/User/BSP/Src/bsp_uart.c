@@ -20,6 +20,9 @@ static volatile uint16_t s_rx_old_pos = 0U;
 static volatile size_t s_dma_tx_len = 0U; /* > 0 同时表示 DMA TX 正在发送中 */
 static volatile uint32_t s_rx_drop_cnt = 0U;
 static volatile uint32_t s_tx_drop_cnt = 0U;
+static bsp_uart_hook_fn_t s_tx_lock_fn = NULL;
+static bsp_uart_hook_fn_t s_tx_unlock_fn = NULL;
+static bsp_uart_hook_fn_t s_rx_notify_cb = NULL;
 
 static void uart_rx_push(const uint8_t *data, size_t len)
 {
@@ -72,11 +75,27 @@ void bsp_uart_init(void)
   (void)HAL_UARTEx_ReceiveToIdle_DMA(&huart1, s_dma_rx_buf, sizeof(s_dma_rx_buf));
 }
 
+void bsp_uart_set_tx_lock_hooks(bsp_uart_hook_fn_t lock_fn, bsp_uart_hook_fn_t unlock_fn)
+{
+  s_tx_lock_fn = lock_fn;
+  s_tx_unlock_fn = unlock_fn;
+}
+
+void bsp_uart_set_rx_notify_cb(bsp_uart_hook_fn_t cb)
+{
+  s_rx_notify_cb = cb;
+}
+
 uint32_t bsp_uart_write(const uint8_t *data, uint32_t len)
 {
   if (data == NULL || len == 0U)
   {
     return 0U;
+  }
+
+  if (s_tx_lock_fn != NULL)
+  {
+    s_tx_lock_fn();
   }
 
   size_t written = lwrb_write(&s_tx_rb, data, len);
@@ -88,6 +107,12 @@ uint32_t bsp_uart_write(const uint8_t *data, uint32_t len)
   {
     uart_tx_kick();
   }
+
+  if (s_tx_unlock_fn != NULL)
+  {
+    s_tx_unlock_fn();
+  }
+
   return (uint32_t)written;
 }
 
@@ -155,6 +180,11 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
   }
 
   s_rx_old_pos = (Size == sizeof(s_dma_rx_buf)) ? 0U : Size;
+
+  if (s_rx_notify_cb != NULL)
+  {
+    s_rx_notify_cb();
+  }
 }
 
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)

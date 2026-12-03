@@ -1,5 +1,6 @@
 #include "app_cli.h"
 #include "app_adc.h"
+#include "app_rtos.h"
 #include "bsp_adc.h"
 #include "bsp_i2c.h"
 #include "bsp_led.h"
@@ -442,10 +443,20 @@ static int cmd_adc(int argc, char *argv[])
                     (unsigned long)st.overrun_cnt);
     bsp_uart_printf("Channel       RawAvg   IIR    RawPP   FltPP   Voltage(mV)\r\n");
 
+    app_rtos_snapshot_t snap = {0};
+    bool has_snap = app_rtos_get_latest_snapshot(&snap);
+
     for (uint8_t ch = 0U; ch < BSP_ADC_CH_COUNT; ch++)
     {
       app_adc_ch_data_t d = {0};
-      (void)app_adc_get_ch_data(ch, &d);
+      if (has_snap)
+      {
+        d = snap.ch[ch];
+      }
+      else
+      {
+        (void)app_adc_get_ch_data(ch, &d);
+      }
       bsp_uart_printf("%s  %4u   %4u    %4u    %4u    %5ld mV\r\n",
                       ch_names[ch],
                       d.raw_avg,
@@ -518,6 +529,14 @@ static int cmd_calib(int argc, char *argv[])
   return -1;
 }
 
+static int cmd_ps(int argc, char *argv[])
+{
+  (void)argc;
+  (void)argv;
+  app_rtos_print_ps();
+  return 0;
+}
+
 static int cmd_reboot(int argc, char *argv[])
 {
   (void)argc;
@@ -531,6 +550,7 @@ static int cmd_reboot(int argc, char *argv[])
 static const cli_cmd_t s_cmd_table[] = {
     {"help", "Show all commands", cmd_help},
     {"info", "Show clocks, uptime and UART drop stats", cmd_info},
+    {"ps", "Show FreeRTOS tasks, stack/heap watermark & 20ms jitter", cmd_ps},
     {"led", "Control LED: led <0|1> <on|off|toggle>", cmd_led},
     {"i2c", "I2C1 tools: i2c <scan|recover>", cmd_i2c},
     {"eeprom", "24C02 tools: eeprom test | read <addr> <len>", cmd_eeprom},
