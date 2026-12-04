@@ -37,6 +37,10 @@ add_executable(${CMAKE_PROJECT_NAME})
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 
+file(GLOB USER_BSP_SOURCES CONFIGURE_DEPENDS "User/BSP/Src/*.c")
+file(GLOB USER_MIDDLEWARE_SOURCES CONFIGURE_DEPENDS "User/Middleware/Src/*.c")
+file(GLOB USER_APP_SOURCES CONFIGURE_DEPENDS "User/App/Src/*.c")
+
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths
@@ -45,11 +49,17 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
+    ${USER_BSP_SOURCES}
+    ${USER_MIDDLEWARE_SOURCES}
+    ${USER_APP_SOURCES}
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
+    User/BSP/Inc
+    User/Middleware/Inc
+    User/App/Inc
 )
 
 # Add project symbols (macros)
@@ -65,4 +75,9 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
 
     # Add user defined libraries
+)
+
+add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CMAKE_PROJECT_NAME}> ${CMAKE_PROJECT_NAME}.bin
+    COMMENT "Generating ${CMAKE_PROJECT_NAME}.bin"
 )
