@@ -20,6 +20,15 @@
             }
         },
         {
+            "name": "Debug-SlotA-Bad",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "APP_SLOT": "A",
+                "APP_SIM_BAD_FW": "ON"
+            }
+        },
+        {
             "name": "Debug-SlotB",
             "inherits": "default",
             "cacheVariables": {
@@ -60,6 +69,10 @@
         {
             "name": "Debug-SlotA",
             "configurePreset": "Debug-SlotA"
+        },
+        {
+            "name": "Debug-SlotA-Bad",
+            "configurePreset": "Debug-SlotA-Bad"
         },
         {
             "name": "Debug-SlotB",

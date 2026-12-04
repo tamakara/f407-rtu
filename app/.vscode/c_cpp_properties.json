@@ -2,7 +2,7 @@
     "configurations": [
         {
             "name": "STM32",
-            "compileCommands": "${workspaceFolder}/build/Debug-SlotA/compile_commands.json"
+            "compileCommands": "${workspaceFolder}/build/Debug-SlotA-Bad/compile_commands.json"
         }
     ]
 }
