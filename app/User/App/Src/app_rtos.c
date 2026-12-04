@@ -1,9 +1,11 @@
 #include "app_rtos.h"
 #include "FreeRTOS.h"
 #include "app_cli.h"
+#include "app_modbus_tcp.h"
 #include "boot_meta.h"
 #include "boot_meta_store.h"
 #include "bsp_adc.h"
+#include "modbus_reg.h"
 #include "bsp_crash.h"
 #include "bsp_io.h"
 #include "bsp_timer.h"
@@ -19,10 +21,10 @@
 #include <stddef.h>
 #include <string.h>
 
-/* 四任务优先级（满分 56）：采集 > 通信 > 状态机监控 > CLI/存储 */
+/* 五任务优先级（满分 56）：硬实时采集(32) > 安全监控/喂狗(28) > EthIf(26) > 通信/LwIP(24) > TCP/CLI同级防饿死(16) */
 #define TASK_PRIO_ACQ 32U
 #define TASK_PRIO_COMM 24U
-#define TASK_PRIO_FSM 20U
+#define TASK_PRIO_FSM 28U
 #define TASK_PRIO_CLI 16U
 
 /* 四任务栈深度（单位：StackType_t = 4 字节） */
@@ -70,6 +72,7 @@ typedef struct
 
 static TaskHandle_t s_task_acq = NULL;
 static TaskHandle_t s_task_comm = NULL;
+static TaskHandle_t s_task_tcp = NULL;
 static TaskHandle_t s_task_fsm = NULL;
 static TaskHandle_t s_task_cli = NULL;
 
@@ -77,6 +80,7 @@ static QueueHandle_t s_acq_queue = NULL;
 static SemaphoreHandle_t s_uart_mutex = NULL;
 static SemaphoreHandle_t s_data_mutex = NULL;
 static SemaphoreHandle_t s_fsm_mutex = NULL;
+static SemaphoreHandle_t s_mb_mutex = NULL;
 static EventGroupHandle_t s_health_eg = NULL;
 
 static app_rtos_snapshot_t s_shared_snap;
@@ -107,6 +111,7 @@ static bool s_ota_confirm_done = false;
 static const task_meta_t s_task_list[] = {
     {"task_acq", &s_task_acq, TASK_STACK_ACQ, TASK_PRIO_ACQ},
     {"task_comm", &s_task_comm, TASK_STACK_COMM, TASK_PRIO_COMM},
+    {"task_tcp", &s_task_tcp, APP_MODBUS_TCP_STACK_W, APP_MODBUS_TCP_PRIO},
     {"task_fsm", &s_task_fsm, TASK_STACK_FSM, TASK_PRIO_FSM},
     {"task_cli", &s_task_cli, TASK_STACK_CLI, TASK_PRIO_CLI},
 };
@@ -133,7 +138,12 @@ static void rtos_uart_tx_unlock(void)
 
 static void rtos_adc_isr_notify(void)
 {
-  if (s_task_acq != NULL && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING)
+  /* 注意: 必须判 != taskSCHEDULER_NOT_STARTED, 绝不能判 == taskSCHEDULER_RUNNING!
+   * 当 LwIP/EventGroup/heap_4 短暂调用 vTaskSuspendAll() 时, 返回值为 taskSCHEDULER_SUSPENDED;
+   * FreeRTOS FromISR 原生支持挂起态投递(入 xPendingReadyList, ResumeAll 瞬间唤醒),
+   * 若误判 == RUNNING 会直接丢掉该次 20ms DMA 通知导致 OVR+1 和 40ms 周期毛刺! */
+  if (s_task_acq != NULL &&
+      xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED)
   {
     BaseType_t higher_woken = pdFALSE;
     vTaskNotifyGiveFromISR(s_task_acq, &higher_woken);
@@ -143,7 +153,8 @@ static void rtos_adc_isr_notify(void)
 
 static void rtos_uart_rx_isr_notify(void)
 {
-  if (s_task_cli != NULL && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING)
+  if (s_task_cli != NULL &&
+      xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED)
   {
     BaseType_t higher_woken = pdFALSE;
     vTaskNotifyGiveFromISR(s_task_cli, &higher_woken);
@@ -167,6 +178,73 @@ static void fsm_unlock(void)
   if (s_fsm_mutex != NULL && xTaskGetSchedulerState() == taskSCHEDULER_RUNNING)
   {
     (void)xSemaphoreGive(s_fsm_mutex);
+  }
+}
+
+/* ---------- 共享 Modbus 寄存器表 Mutex 锁与保持寄存器写回调 ---------- */
+
+static void rtos_mb_reg_lock(void)
+{
+  if (s_mb_mutex != NULL &&
+      xTaskGetSchedulerState() == taskSCHEDULER_RUNNING && __get_IPSR() == 0U)
+  {
+    (void)xSemaphoreTake(s_mb_mutex, pdMS_TO_TICKS(50U));
+  }
+}
+
+static void rtos_mb_reg_unlock(void)
+{
+  if (s_mb_mutex != NULL &&
+      xTaskGetSchedulerState() == taskSCHEDULER_RUNNING && __get_IPSR() == 0U)
+  {
+    (void)xSemaphoreGive(s_mb_mutex);
+  }
+}
+
+static bool rtos_mb_holding_write_cb(uint16_t addr, uint16_t *io_val)
+{
+  uint16_t val = *io_val;
+
+  switch (addr)
+  {
+  case MB_HR_IIR_ALPHA_X1000:
+    if ((val < 1U) || (val > 1000U))
+    {
+      return false;
+    }
+    return app_adc_set_alpha((float)val / 1000.0f);
+
+  case MB_HR_CTRL_CMD:
+    if (val == MB_CTRL_CMD_NONE)
+    {
+      return true;
+    }
+    if (val == MB_CTRL_CMD_INJECT_TRANSIENT)
+    {
+      app_rtos_fault_inject_transient();
+      *io_val = 0U; /* 命令执行后自动清零 */
+      return true;
+    }
+    if (val == MB_CTRL_CMD_INJECT_PERMANENT)
+    {
+      app_rtos_fault_inject_permanent();
+      *io_val = 0U;
+      return true;
+    }
+    if (val == MB_CTRL_CMD_CLEAR_FAULT)
+    {
+      app_rtos_fault_clear();
+      *io_val = 0U;
+      return true;
+    }
+    return false;
+
+  case MB_HR_ALARM_THRESH_MV:
+    return (val <= 3300U);
+
+  default:
+    /* MB_HR_SCRATCH_0..4 通用可读写测试寄存器 */
+    return (addr < MB_HOLDING_REG_COUNT);
   }
 }
 
@@ -253,8 +331,7 @@ static void task_comm_entry(void *arg)
       }
     }
 
-    /* 阻塞等待采集队列推送快照（预留给 Step 5 CAN 周期帧 & Step 6/8 Modbus
-     * 更新） */
+    /* 阻塞等待采集队列推送快照（同步刷新共享快照 + Modbus 共享输入寄存器表） */
     if (xQueueReceive(s_acq_queue, &snap, pdMS_TO_TICKS(100U)) == pdPASS)
     {
       if (xSemaphoreTake(s_data_mutex, pdMS_TO_TICKS(20U)) == pdPASS)
@@ -263,6 +340,46 @@ static void task_comm_entry(void *arg)
         s_shared_valid = true;
         (void)xSemaphoreGive(s_data_mutex);
       }
+
+      /* 单独取一次 FSM 快照后即解锁, 再写入 Modbus 表(绝不嵌套两把 Mutex 杜绝死锁) */
+      uint16_t fsm_state_u16 = 0U;
+      uint16_t fault_mask_u16 = 0U;
+      uint16_t sys_flags_u16 = (APP_SLOT_ID == BOOT_SLOT_B) ? (1U << 8U) : 0U;
+      if (fsm_lock())
+      {
+        fsm_state_u16 = (uint16_t)s_fsm.state;
+        fault_mask_u16 = (uint16_t)(s_fsm.active_mask & 0xFFFFUL);
+        if (s_fsm.latched)
+        {
+          sys_flags_u16 |= (1U << 0U);
+        }
+        if (s_fsm.safe_output)
+        {
+          sys_flags_u16 |= (1U << 1U);
+        }
+        fsm_unlock();
+      }
+
+      uint16_t in_regs[MB_INPUT_REG_COUNT];
+      for (uint8_t ch = 0U; ch < BSP_ADC_CH_COUNT; ch++)
+      {
+        int32_t mv = snap.ch[ch].voltage_mv;
+        if (mv < -32768) { mv = -32768; }
+        if (mv > 32767)  { mv = 32767; }
+        in_regs[MB_IR_CH0_MV + ch]  = (uint16_t)(int16_t)mv;
+        in_regs[MB_IR_CH0_RAW + ch] = snap.ch[ch].raw_avg;
+        in_regs[MB_IR_CH0_FLT + ch] = snap.ch[ch].flt_latest;
+      }
+      in_regs[MB_IR_FSM_STATE]     = fsm_state_u16;
+      in_regs[MB_IR_FAULT_MASK]    = fault_mask_u16;
+      in_regs[MB_IR_SYS_FLAGS]     = sys_flags_u16;
+      in_regs[MB_IR_UPTIME_SEC]    = (uint16_t)((snap.timestamp_ms / 1000UL) & 0xFFFFUL);
+      in_regs[MB_IR_ACQ_SEQ]       = (uint16_t)(snap.seq & 0xFFFFUL);
+      in_regs[MB_IR_MAX_JITTER_US] = (uint16_t)((s_acq_jitter.max_jitter_us > 65535UL)
+                                                    ? 65535UL
+                                                    : s_acq_jitter.max_jitter_us);
+      modbus_reg_update_inputs(in_regs);
+
       s_queue_rx_cnt++;
     }
 
@@ -562,12 +679,21 @@ void app_rtos_init(void)
   s_uart_mutex = xSemaphoreCreateMutex();
   s_data_mutex = xSemaphoreCreateMutex();
   s_fsm_mutex = xSemaphoreCreateMutex();
+  s_mb_mutex = xSemaphoreCreateMutex();
   s_acq_queue = xQueueCreate(ACQ_QUEUE_DEPTH, sizeof(app_rtos_snapshot_t));
   s_health_eg = xEventGroupCreate();
 
+  /* 初始化共享 Modbus 寄存器表并注入 Mutex 锁与写回调 (TCP & 未来 RTU 共用) */
+  modbus_reg_init();
+  modbus_reg_set_lock_hooks(rtos_mb_reg_lock, rtos_mb_reg_unlock);
+  modbus_reg_set_write_cb(rtos_mb_holding_write_cb);
+  modbus_reg_sync_holding(
+      MB_HR_IIR_ALPHA_X1000,
+      (uint16_t)(app_adc_get_alpha() * 1000.0f + 0.5f));
+
   bsp_uart_set_tx_lock_hooks(rtos_uart_tx_lock, rtos_uart_tx_unlock);
 
-  /* 6. 创建四个业务任务并挂接 ISR 唤醒回调 */
+  /* 6. 创建五个业务任务(含 Modbus TCP 502)并挂接 ISR 唤醒回调 */
   (void)xTaskCreate(
       task_acq_entry,
       "task_acq",
@@ -582,6 +708,7 @@ void app_rtos_init(void)
       NULL,
       TASK_PRIO_COMM,
       &s_task_comm);
+  s_task_tcp = app_modbus_tcp_start();
   (void)xTaskCreate(
       task_fsm_entry,
       "task_fsm",

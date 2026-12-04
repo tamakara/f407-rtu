@@ -1,8 +1,10 @@
 #include "app_cli.h"
 #include "app_adc.h"
+#include "app_modbus_tcp.h"
 #include "app_rtos.h"
 #include "boot_meta.h"
 #include "bsp_adc.h"
+#include "modbus_reg.h"
 #include "bsp_i2c.h"
 #include "bsp_io.h"
 #include "bsp_uart.h"
@@ -437,6 +439,9 @@ static int cmd_adc(int argc, char *argv[])
       bsp_uart_printf("Invalid alpha (valid range: 0.001 ~ 1.000)\r\n");
       return -1;
     }
+    modbus_reg_sync_holding(
+        MB_HR_IIR_ALPHA_X1000,
+        (uint16_t)(app_adc_get_alpha() * 1000.0f + 0.5f));
     cli_print_fixed3("IIR alpha set to ", app_adc_get_alpha());
     bsp_uart_printf("\r\n");
     return 0;
@@ -671,6 +676,19 @@ static int cmd_net(int argc, char *argv[])
   bsp_uart_printf("IPv4    : %s\r\n", ip_str);
   bsp_uart_printf("Netmask : %s\r\n", mask_str);
   bsp_uart_printf("Gateway : %s\r\n", gw_str);
+
+  app_modbus_tcp_stats_t mb;
+  app_modbus_tcp_get_stats(&mb);
+  bsp_uart_printf("MB-TCP  : port=%u | state=%s | client=%s (total_conns=%lu)\r\n",
+                  (unsigned)APP_MODBUS_TCP_PORT,
+                  mb.listening ? "LISTENING" : "INIT",
+                  mb.client_connected ? mb.client_ip : "none",
+                  (unsigned long)mb.total_conns);
+  bsp_uart_printf("MB-Stats: rx=%lu tx=%lu ex=%lu err=%lu\r\n",
+                  (unsigned long)mb.rx_frames,
+                  (unsigned long)mb.tx_frames,
+                  (unsigned long)mb.ex_frames,
+                  (unsigned long)mb.err_frames);
   bsp_uart_printf("============================================\r\n");
   return 0;
 }
