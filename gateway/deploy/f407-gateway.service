@@ -1,0 +1,16 @@
+[Unit]
+Description=f407-rtu Linux C Edge Modbus-to-MQTT Gateway
+After=network-online.target mosquitto.service
+Wants=mosquitto.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/f407_gateway --rtu-host 192.168.10.2 --rtu-port 502 --broker tcp://127.0.0.1:1883 --db /var/lib/f407-gateway/telemetry.db --interval-ms 1000
+StateDirectory=f407-gateway
+Restart=always
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
