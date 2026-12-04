@@ -10,6 +10,8 @@
 #include "cli_shell.h"
 #include "drv_i2c_eeprom.h"
 #include "drv_spi_flash.h"
+#include "lwip.h"
+#include "lwip/ip4_addr.h"
 #include "main.h"
 #include <stdlib.h>
 #include <string.h>
@@ -634,6 +636,45 @@ static int cmd_crash(int argc, char *argv[])
   return -1;
 }
 
+static int cmd_net(int argc, char *argv[])
+{
+  extern struct netif gnetif;
+  extern ETH_HandleTypeDef heth;
+  (void)argc;
+  (void)argv;
+
+  char ip_str[16];
+  char mask_str[16];
+  char gw_str[16];
+  ip4addr_ntoa_r(netif_ip4_addr(&gnetif), ip_str, sizeof(ip_str));
+  ip4addr_ntoa_r(netif_ip4_netmask(&gnetif), mask_str, sizeof(mask_str));
+  ip4addr_ntoa_r(netif_ip4_gw(&gnetif), gw_str, sizeof(gw_str));
+
+  bool link_up = netif_is_link_up(&gnetif);
+  uint32_t maccr = heth.Instance->MACCR;
+  const char *speed_str = ((maccr & ETH_MACCR_FES) != 0UL) ? "100M" : "10M";
+  const char *duplex_str = ((maccr & ETH_MACCR_DM) != 0UL) ? "Full-Duplex" : "Half-Duplex";
+
+  bsp_uart_printf("========== Ethernet / LwIP Status ==========\r\n");
+  bsp_uart_printf("Netif   : %c%c%u | Admin=%s | Link=%s",
+                  gnetif.name[0], gnetif.name[1], (unsigned)gnetif.num,
+                  netif_is_up(&gnetif) ? "UP" : "DOWN",
+                  link_up ? "UP" : "DOWN");
+  if (link_up)
+  {
+    bsp_uart_printf(" (%s %s)", speed_str, duplex_str);
+  }
+  bsp_uart_printf("\r\n");
+  bsp_uart_printf("MAC     : %02X:%02X:%02X:%02X:%02X:%02X\r\n",
+                  gnetif.hwaddr[0], gnetif.hwaddr[1], gnetif.hwaddr[2],
+                  gnetif.hwaddr[3], gnetif.hwaddr[4], gnetif.hwaddr[5]);
+  bsp_uart_printf("IPv4    : %s\r\n", ip_str);
+  bsp_uart_printf("Netmask : %s\r\n", mask_str);
+  bsp_uart_printf("Gateway : %s\r\n", gw_str);
+  bsp_uart_printf("============================================\r\n");
+  return 0;
+}
+
 static int cmd_ota(int argc, char *argv[])
 {
   if (argc == 1 || (argc == 2 && strcmp(argv[1], "info") == 0))
@@ -739,6 +780,7 @@ static const cli_cmd_t s_cmd_table[] = {
      "FSM & WDG: fault [status|transient|permanent|clear|deadlock <task>|hardfault]",
      cmd_fault},
     {"crash", "HardFault black box: crash [dump|clear]", cmd_crash},
+    {"net", "Show Ethernet link, MAC and IPv4 status", cmd_net},
     {"ota", "A/B OTA tools: ota [info|rescue|switch <a|b> [pending]|devcrc <a|b>]", cmd_ota},
     {"reboot", "Trigger software reset", cmd_reboot},
 };

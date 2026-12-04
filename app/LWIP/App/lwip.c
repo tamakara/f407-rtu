@@ -29,7 +29,8 @@
 #include <string.h>
 
 /* USER CODE BEGIN 0 */
-
+#include "bsp_uart.h"
+#include "lwip/ip4_addr.h"
 /* USER CODE END 0 */
 /* Private function prototypes -----------------------------------------------*/
 static void ethernet_link_status_updated(struct netif *netif);
@@ -49,7 +50,7 @@ uint8_t IP_ADDRESS[4];
 uint8_t NETMASK_ADDRESS[4];
 uint8_t GATEWAY_ADDRESS[4];
 /* USER CODE BEGIN OS_THREAD_ATTR_CMSIS_RTOS_V2 */
-#define INTERFACE_THREAD_STACK_SIZE ( 1024 )
+#define INTERFACE_THREAD_STACK_SIZE ( 1536 )
 osThreadAttr_t attributes;
 /* USER CODE END OS_THREAD_ATTR_CMSIS_RTOS_V2 */
 
@@ -109,7 +110,14 @@ void MX_LWIP_Init(void)
 /* USER CODE END H7_OS_THREAD_NEW_CMSIS_RTOS_V2 */
 
 /* USER CODE BEGIN 3 */
-
+  {
+    char ip_str[16];
+    ip4addr_ntoa_r(netif_ip4_addr(&gnetif), ip_str, sizeof(ip_str));
+    bsp_uart_printf(
+        "\r\n[ETH] LwIP Ready: IP=%s, Link=%s\r\nrtu> ",
+        ip_str,
+        netif_is_link_up(&gnetif) ? "UP" : "DOWN");
+  }
 /* USER CODE END 3 */
 }
 
@@ -130,11 +138,17 @@ static void ethernet_link_status_updated(struct netif *netif)
   if (netif_is_up(netif))
   {
 /* USER CODE BEGIN 5 */
+    {
+      char ip_str[16];
+      ip4addr_ntoa_r(netif_ip4_addr(netif), ip_str, sizeof(ip_str));
+      bsp_uart_printf("\r\n[ETH] Link UP   (IP=%s)\r\nrtu> ", ip_str);
+    }
 /* USER CODE END 5 */
   }
   else /* netif is down */
   {
 /* USER CODE BEGIN 6 */
+    bsp_uart_printf("\r\n[ETH] Link DOWN (cable unplugged)\r\nrtu> ");
 /* USER CODE END 6 */
   }
 }
