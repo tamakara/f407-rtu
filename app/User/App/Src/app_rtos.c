@@ -1,6 +1,8 @@
 #include "app_rtos.h"
 #include "FreeRTOS.h"
 #include "app_cli.h"
+#include "boot_meta.h"
+#include "boot_meta_store.h"
 #include "bsp_adc.h"
 #include "bsp_crash.h"
 #include "bsp_io.h"
@@ -90,9 +92,17 @@ static volatile uint32_t s_malloc_fail_cnt = 0U;
 static volatile uint8_t s_deadlock_mask = 0U;
 static jitter_stats_t s_acq_jitter = {0U, 0U, 0xFFFFFFFFUL, 0U, 0U};
 
+#ifndef APP_SLOT_ID
+#define APP_SLOT_ID BOOT_SLOT_A
+#endif
+#ifndef APP_FW_VER_STR
+#define APP_FW_VER_STR "v1.0-SlotA"
+#endif
+
 static fault_fsm_t s_fsm;
 static bool s_fresh_crash_boot = false;
 static uint32_t s_fresh_crash_pc = 0U;
+static bool s_ota_confirm_done = false;
 
 static const task_meta_t s_task_list[] = {
     {"task_acq", &s_task_acq, TASK_STACK_ACQ, TASK_PRIO_ACQ},
@@ -389,6 +399,32 @@ static void task_fsm_entry(void *arg)
         s_fsm_alive_cnt++;
         bsp_wdg_feed();
         s_wdg_feed_cnt++;
+
+        /* Stage 8A: 连续 4 次 (2.0s) 全任务健康签到通过后, 若当前为 PENDING_VERIFY 则自动盖章 CONFIRMED */
+        if (!s_ota_confirm_done && (s_fsm_alive_cnt >= 4U))
+        {
+          s_ota_confirm_done = true;
+          boot_meta_t meta;
+          if (boot_meta_load(&meta, NULL) &&
+              (meta.state == BOOT_STATE_PENDING_VERIFY) &&
+              (meta.active_slot == APP_SLOT_ID))
+          {
+            meta.state = BOOT_STATE_CONFIRMED;
+            meta.trials_left = 0U;
+            if (boot_meta_save(&meta))
+            {
+              /* 擦写 16KB Meta 扇区有 ~250ms 单次总线停顿, 清零一次抖动统计避免污染长期指标 */
+              s_acq_jitter.count = 0U;
+              s_acq_jitter.min_dt_us = 0xFFFFFFFFUL;
+              s_acq_jitter.max_dt_us = 0U;
+              s_acq_jitter.max_jitter_us = 0U;
+              bsp_uart_printf(
+                  "\r\n[OTA] Self-test PASSED (2.0s RTOS healthy) -> Slot %c CONFIRMED (seq=%lu)!\r\nrtu> ",
+                  (APP_SLOT_ID == BOOT_SLOT_B) ? 'B' : 'A',
+                  (unsigned long)meta.seq);
+            }
+          }
+        }
       }
       else
       {
@@ -488,11 +524,26 @@ void app_rtos_init(void)
   fault_fsm_finish_init(&s_fsm, flash_ok && adc_ok);
 
   bsp_uart_printf("\r\n========================================\r\n");
-  bsp_uart_printf("[f407-rtu] Boot OK! FreeRTOS starting...\r\n");
+  bsp_uart_printf(
+      "[f407-rtu] Boot OK! Slot=%c (%s, VTOR=0x%08lX)\r\n",
+      (APP_SLOT_ID == BOOT_SLOT_B) ? 'B' : 'A',
+      APP_FW_VER_STR,
+      (unsigned long)SCB->VTOR);
   bsp_uart_printf(
       "[BOOT] Reset Cause : %s (CSR=0x%08lX)\r\n",
       bsp_wdg_reset_cause_str(bsp_wdg_get_reset_cause()),
       (unsigned long)bsp_wdg_get_raw_csr());
+#if defined(APP_SIM_BAD_FW) && (APP_SIM_BAD_FW == 1)
+  bsp_led_on(BSP_LED_0);
+  bsp_uart_printf(
+      "[APP] *** SIMULATED BAD FIRMWARE! Hanging before confirm (expect IWDG rollback) ***\r\n");
+  bsp_uart_printf("========================================\r\n");
+  HAL_Delay(50U);
+  for (;;)
+  {
+    /* 刻意不启 RTOS、不喂狗、不盖章 CONFIRMED, 验证 Bootloader 3 次试跑耗尽后自动回滚 */
+  }
+#endif
   bsp_uart_printf(
       "[BOOT] Self-Test   : Flash=%s, ADC=%s -> FSM=%s\r\n",
       flash_ok ? "OK" : "FAIL",
@@ -856,4 +907,87 @@ void app_rtos_on_malloc_failed(void)
   {
     /* FreeRTOS 堆耗尽致命错误：锁死现场便于仿真器定位 */
   }
+}
+
+/* ---------- Stage 8A: A/B 分区状态查询、切槽与进救援壳 ---------- */
+
+void app_rtos_ota_print_info(void)
+{
+  boot_meta_t meta;
+  uint8_t copy_idx = BOOT_META_COPY_NONE;
+  bool has_meta = boot_meta_load(&meta, &copy_idx);
+
+  bsp_uart_printf("========== A/B Bootloader & OTA Status ==========\r\n");
+  bsp_uart_printf(
+      "Running  : Slot %c | Version=%s | VTOR=0x%08lX\r\n",
+      (APP_SLOT_ID == BOOT_SLOT_B) ? 'B' : 'A',
+      APP_FW_VER_STR,
+      (unsigned long)SCB->VTOR);
+  bsp_uart_printf(
+      "BootMeta : valid=%s | copy=%s | seq=%lu | active=Slot %c\r\n",
+      has_meta ? "YES" : "NO(default)",
+      (copy_idx == BOOT_META_COPY_A) ? "A"
+      : ((copy_idx == BOOT_META_COPY_B) ? "B" : "NONE"),
+      (unsigned long)meta.seq,
+      (meta.active_slot == BOOT_SLOT_B) ? 'B' : 'A');
+  bsp_uart_printf(
+      "State    : %s | trials_left=%lu | rollbacks=%lu\r\n",
+      (meta.state == BOOT_STATE_PENDING_VERIFY) ? "PENDING_VERIFY" : "CONFIRMED",
+      (unsigned long)meta.trials_left,
+      (unsigned long)meta.rollback_count);
+  for (uint32_t s = 0U; s < BOOT_SLOT_COUNT; s++)
+  {
+    uint32_t addr = boot_slot_to_addr(s);
+    uint32_t msp = *(volatile uint32_t *)addr;
+    uint32_t rst = *(volatile uint32_t *)(addr + 4UL);
+    bsp_uart_printf(
+        "  Slot %c (0x%08lX): size=%lu B, crc=0x%08lX, MSP=0x%08lX, RST=0x%08lX\r\n",
+        (s == BOOT_SLOT_B) ? 'B' : 'A',
+        (unsigned long)addr,
+        (unsigned long)meta.slot_size[s],
+        (unsigned long)meta.slot_crc32[s],
+        (unsigned long)msp,
+        (unsigned long)rst);
+  }
+  bsp_uart_printf("=================================================\r\n");
+}
+
+bool app_rtos_ota_switch_slot(uint32_t target_slot, bool pending_verify)
+{
+  if (target_slot >= BOOT_SLOT_COUNT)
+  {
+    return false;
+  }
+
+  boot_meta_t meta;
+  (void)boot_meta_load(&meta, NULL);
+  meta.active_slot = target_slot;
+  meta.state = pending_verify ? BOOT_STATE_PENDING_VERIFY : BOOT_STATE_CONFIRMED;
+  meta.trials_left = pending_verify ? BOOT_DEFAULT_TRIALS : 0U;
+
+  return boot_meta_save(&meta);
+}
+
+bool app_rtos_ota_set_devcrc(uint32_t target_slot)
+{
+  if (target_slot >= BOOT_SLOT_COUNT)
+  {
+    return false;
+  }
+
+  boot_meta_t meta;
+  (void)boot_meta_load(&meta, NULL);
+  meta.slot_size[target_slot] = 0U;
+  meta.slot_crc32[target_slot] = BOOT_CRC_BYPASS_DEV;
+  return boot_meta_save(&meta);
+}
+
+void app_rtos_ota_enter_rescue(void)
+{
+  volatile uint32_t *mailbox = (volatile uint32_t *)BOOT_RESCUE_MAILBOX_ADDR;
+  *mailbox = BOOT_RESCUE_MAILBOX_MAGIC;
+  __DSB();
+  bsp_uart_printf("[OTA] Entering Bootloader Rescue Shell...\r\n");
+  HAL_Delay(30U);
+  NVIC_SystemReset();
 }

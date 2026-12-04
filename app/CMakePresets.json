@@ -6,33 +6,76 @@
             "hidden": true,
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/${presetName}",
-		    "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
+            "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
             "cacheVariables": {
             }
         },
         {
-            "name": "Debug",
+            "name": "Debug-SlotA",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug"
+                "CMAKE_BUILD_TYPE": "Debug",
+                "APP_SLOT": "A",
+                "APP_SIM_BAD_FW": "OFF"
             }
         },
         {
-            "name": "Release",
+            "name": "Debug-SlotB",
             "inherits": "default",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release"
+                "CMAKE_BUILD_TYPE": "Debug",
+                "APP_SLOT": "B",
+                "APP_SIM_BAD_FW": "OFF"
+            }
+        },
+        {
+            "name": "Debug-SlotB-Bad",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "APP_SLOT": "B",
+                "APP_SIM_BAD_FW": "ON"
+            }
+        },
+        {
+            "name": "Release-SlotA",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "APP_SLOT": "A",
+                "APP_SIM_BAD_FW": "OFF"
+            }
+        },
+        {
+            "name": "Release-SlotB",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "APP_SLOT": "B",
+                "APP_SIM_BAD_FW": "OFF"
             }
         }
     ],
     "buildPresets": [
         {
-            "name": "Debug",
-            "configurePreset": "Debug"
+            "name": "Debug-SlotA",
+            "configurePreset": "Debug-SlotA"
         },
         {
-            "name": "Release",
-            "configurePreset": "Release"
+            "name": "Debug-SlotB",
+            "configurePreset": "Debug-SlotB"
+        },
+        {
+            "name": "Debug-SlotB-Bad",
+            "configurePreset": "Debug-SlotB-Bad"
+        },
+        {
+            "name": "Release-SlotA",
+            "configurePreset": "Release-SlotA"
+        },
+        {
+            "name": "Release-SlotB",
+            "configurePreset": "Release-SlotB"
         }
     ]
 }

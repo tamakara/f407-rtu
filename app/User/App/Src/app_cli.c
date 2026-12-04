@@ -1,6 +1,7 @@
 #include "app_cli.h"
 #include "app_adc.h"
 #include "app_rtos.h"
+#include "boot_meta.h"
 #include "bsp_adc.h"
 #include "bsp_i2c.h"
 #include "bsp_io.h"
@@ -28,6 +29,11 @@ static int cmd_info(int argc, char *argv[])
   (void)argc;
   (void)argv;
   bsp_uart_printf("Device  : f407-rtu (STM32F407ZGT6)\r\n");
+  bsp_uart_printf(
+      "Firmware: Slot %c (%s, VTOR=0x%08lX)\r\n",
+      (APP_SLOT_ID == BOOT_SLOT_B) ? 'B' : 'A',
+      APP_FW_VER_STR,
+      (unsigned long)SCB->VTOR);
   bsp_uart_printf("Build   : %s %s\r\n", __DATE__, __TIME__);
   bsp_uart_printf(
       "Clock   : SYSCLK=%lu Hz, PCLK1=%lu Hz, PCLK2=%lu Hz\r\n",
@@ -628,6 +634,85 @@ static int cmd_crash(int argc, char *argv[])
   return -1;
 }
 
+static int cmd_ota(int argc, char *argv[])
+{
+  if (argc == 1 || (argc == 2 && strcmp(argv[1], "info") == 0))
+  {
+    app_rtos_ota_print_info();
+    return 0;
+  }
+
+  if (argc == 2 && strcmp(argv[1], "rescue") == 0)
+  {
+    app_rtos_ota_enter_rescue();
+    return 0;
+  }
+
+  if ((argc == 3 || argc == 4) && strcmp(argv[1], "switch") == 0)
+  {
+    uint32_t slot;
+    if (strcmp(argv[2], "a") == 0 || strcmp(argv[2], "A") == 0)
+    {
+      slot = BOOT_SLOT_A;
+    }
+    else if (strcmp(argv[2], "b") == 0 || strcmp(argv[2], "B") == 0)
+    {
+      slot = BOOT_SLOT_B;
+    }
+    else
+    {
+      bsp_uart_printf("Usage: ota switch <a|b> [pending]\r\n");
+      return -1;
+    }
+
+    bool pending = (argc == 4 && strcmp(argv[3], "pending") == 0);
+    if (!app_rtos_ota_switch_slot(slot, pending))
+    {
+      bsp_uart_printf("BootMeta save FAILED!\r\n");
+      return -1;
+    }
+
+    bsp_uart_printf(
+        "[OTA] Switched active -> Slot %c (%s). Rebooting...\r\n",
+        (slot == BOOT_SLOT_B) ? 'B' : 'A',
+        pending ? "PENDING_VERIFY" : "CONFIRMED");
+    HAL_Delay(30U);
+    NVIC_SystemReset();
+    return 0;
+  }
+
+  if (argc == 3 && strcmp(argv[1], "devcrc") == 0)
+  {
+    uint32_t slot;
+    if (strcmp(argv[2], "a") == 0 || strcmp(argv[2], "A") == 0)
+    {
+      slot = BOOT_SLOT_A;
+    }
+    else if (strcmp(argv[2], "b") == 0 || strcmp(argv[2], "B") == 0)
+    {
+      slot = BOOT_SLOT_B;
+    }
+    else
+    {
+      bsp_uart_printf("Usage: ota devcrc <a|b>\r\n");
+      return -1;
+    }
+
+    if (!app_rtos_ota_set_devcrc(slot))
+    {
+      bsp_uart_printf("BootMeta save FAILED!\r\n");
+      return -1;
+    }
+    bsp_uart_printf(
+        "[OTA] Slot %c CRC set to DEV_BYPASS (0xFFFFFFFF) for ST-Link debug.\r\n",
+        (slot == BOOT_SLOT_B) ? 'B' : 'A');
+    return 0;
+  }
+
+  bsp_uart_printf("Usage: ota [info|rescue|switch <a|b> [pending]|devcrc <a|b>]\r\n");
+  return -1;
+}
+
 static int cmd_reboot(int argc, char *argv[])
 {
   (void)argc;
@@ -654,6 +739,7 @@ static const cli_cmd_t s_cmd_table[] = {
      "FSM & WDG: fault [status|transient|permanent|clear|deadlock <task>|hardfault]",
      cmd_fault},
     {"crash", "HardFault black box: crash [dump|clear]", cmd_crash},
+    {"ota", "A/B OTA tools: ota [info|rescue|switch <a|b> [pending]|devcrc <a|b>]", cmd_ota},
     {"reboot", "Trigger software reset", cmd_reboot},
 };
 

@@ -28,4 +28,10 @@ bool app_rtos_fault_inject_deadlock(const char *target);
 void app_rtos_crash_dump(void);
 bool app_rtos_crash_clear(void);
 
+/* Stage 8A: A/B 分区状态观测、切槽与救援入口 */
+void app_rtos_ota_print_info(void);
+bool app_rtos_ota_switch_slot(uint32_t target_slot, bool pending_verify);
+bool app_rtos_ota_set_devcrc(uint32_t target_slot);
+void app_rtos_ota_enter_rescue(void);
+
 #endif /* APP_RTOS_H */
