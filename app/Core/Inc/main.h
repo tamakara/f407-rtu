@@ -71,6 +71,8 @@ void Error_Handler(void);
 #define FLASH_CS_GPIO_Port GPIOB
 #define NRF_CS_Pin GPIO_PIN_7
 #define NRF_CS_GPIO_Port GPIOG
+#define ETH_RST_Pin GPIO_PIN_3
+#define ETH_RST_GPIO_Port GPIOD
 
 /* USER CODE BEGIN Private defines */
 
