@@ -296,7 +296,12 @@ static void bl_jump_to_app(uint32_t slot)
         NVIC->ICPR[i] = 0xFFFFFFFFUL;
     }
 
-    /* Step 4: 反初始化外设与时钟(切回 HSI 16 MHz 关 PLL, 让 App 重新配置 PLL 必成功) */
+    /* Step 4: 透传真实 RCC->CSR 后反初始化外设与时钟
+     * 注: HAL_RCC_DeInit() 内部会置位 RCC_CSR_RMVF 清零硬件复位标志,
+     * 先把 RCC->CSR 存入 CCMRAM 固定信箱, 让 App 也能准确解析上次复位原因! */
+    *(volatile uint32_t *)BOOT_CSR_MAILBOX_ADDR = RCC->CSR;
+    *(volatile uint32_t *)BOOT_CSR_MAGIC_ADDR   = BOOT_CSR_MAILBOX_MAGIC;
+
     (void)HAL_UART_DeInit(&huart1);
     (void)HAL_DeInit();
     (void)HAL_RCC_DeInit();

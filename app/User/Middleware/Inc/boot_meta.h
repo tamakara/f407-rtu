@@ -31,8 +31,13 @@
 /* Sector 11   (128 KB): 保留区 */
 #define BOOT_RESERVED_ADDR      0x080E0000UL
 
-/* 软复位进 Bootloader 救援壳的 CCMRAM 末地址信箱 */
-#define BOOT_RESCUE_MAILBOX_ADDR   0x1000FFFCUL
+/* ==================== CCMRAM 末 256 B 固定共享区 (跨版本永不漂移) ==================== */
+#define BOOT_CRASH_RAM_ADDR        0x1000FF00UL /* 0x1000FF00..0x1000FFEF (240B): HardFault 遗言固定区 */
+#define BOOT_CSR_MAGIC_ADDR        0x1000FFF4UL /* 4B: Bootloader 透传 RCC->CSR 有效标志 */
+#define BOOT_CSR_MAILBOX_ADDR      0x1000FFF8UL /* 4B: Bootloader 跳前保存的原始 RCC->CSR */
+#define BOOT_RESCUE_MAILBOX_ADDR   0x1000FFFCUL /* 4B: App 软复位请求进救援壳信箱 */
+
+#define BOOT_CSR_MAILBOX_MAGIC     0xC5A1E700UL
 #define BOOT_RESCUE_MAILBOX_MAGIC  0xB007CAFEUL
 
 /* ==================== 槽位与状态常量 ==================== */

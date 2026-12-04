@@ -1,12 +1,9 @@
 #ifndef BOOT_CORE_H
 #define BOOT_CORE_H
 
+#include "boot_meta.h"
 #include <stdbool.h>
 #include <stdint.h>
-
-/* 软复位进救援模式的 CCMRAM 末地址信箱 (不占常规 RAM, 软复位后保持) */
-#define BOOT_RESCUE_MAILBOX_ADDR   0x1000FFFCUL
-#define BOOT_RESCUE_MAILBOX_MAGIC  0xB007CAFEUL
 
 /* Bootloader 主入口 (正常跳转后不返回; 若进入救援模式则循环服务命令行) */
 void boot_core_run(void);
