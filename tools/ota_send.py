@@ -41,6 +41,14 @@ def read_until_token(ser: serial.Serial, tokens, timeout_s: float) -> str:
     return ""
 
 
+def write_cmd_line(ser: serial.Serial, text: str) -> None:
+    """Send an ASCII CLI line with gentle 2ms pacing for bare-metal polling shells."""
+    for b in text.encode("ascii"):
+        ser.write(bytes([b]))
+        ser.flush()
+        time.sleep(0.002)
+
+
 def ensure_rescue_shell(ser: serial.Serial) -> bool:
     ser.reset_input_buffer()
     # Probe current prompt (could be bl>, rtu>, or idle)
@@ -50,7 +58,7 @@ def ensure_rescue_shell(ser: serial.Serial) -> bool:
         return True
     if tok == "rtu> ":
         print("\n[HOST] Detected App CLI (rtu>), sending 'ota rescue'...")
-        ser.write(b"ota rescue\r\n")
+        write_cmd_line(ser, "ota rescue\r\n")
         tok = read_until_token(ser, ["bl> "], timeout_s=4.0)
         return tok == "bl> "
 
@@ -97,14 +105,24 @@ def main() -> int:
     print(f"[HOST] File : {args.file}")
     print(f"[HOST] Slot : {slot.upper()} | Size : {total_size} B ({total_pkts} pkts) | CRC32 : 0x{fw_crc32:08X}")
 
-    with serial.Serial(args.port, args.baud, timeout=0.5) as ser:
+    # 普中/正点原子等 STM32 板载 CH340 一键下载电路使用 DTR/RTS 控制 NRST 与 BOOT0:
+    # pyserial 默认打开串口会拉高 DTR/RTS 导致芯片被锁在复位或 ISP 模式!
+    # 必须在 open() 之前显式将 dtr/rts 设为 False。
+    ser = serial.Serial()
+    ser.port = args.port
+    ser.baudrate = args.baud
+    ser.timeout = 0.5
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    with ser:
         if not ensure_rescue_shell(ser):
             print("\n[HOST] ERROR: Failed to enter Bootloader Rescue Shell (bl>).")
             return 1
 
         cmd = f"ota {slot} {total_size} 0x{fw_crc32:08X}\r\n"
         print(f"\n[HOST] Sending: {cmd.strip()}")
-        ser.write(cmd.encode("ascii"))
+        write_cmd_line(ser, cmd)
 
         tok = read_until_token(ser, ["READY\r\n", "ERR_"], timeout_s=12.0)
         if tok != "READY\r\n":
@@ -163,9 +181,12 @@ def main() -> int:
             print("\n[HOST] ERROR: Target verification/commit failed.")
             return 1
 
-        # Also show first 4 seconds of boot log after reboot!
-        print("\n[HOST] Watching post-OTA boot log (4s)...")
-        read_until_token(ser, ["[OTA] Self-test PASSED", "ROLLBACK"], timeout_s=4.5)
+        # Watch post-OTA boot log (exits early on CONFIRMED; stays up to 15s to show 3x IWDG rollback!)
+        print("\n[HOST] Watching post-OTA boot log (up to 15s)...")
+        tok = read_until_token(ser, ["[OTA] Self-test PASSED", "*** ROLLBACK:"], timeout_s=15.0)
+        if tok == "*** ROLLBACK:":
+            # Keep printing 2s more so the recovered fallback App boot banner is visible!
+            read_until_token(ser, ["rtu> "], timeout_s=3.0)
         print("\n[HOST] Done.")
         return 0
 

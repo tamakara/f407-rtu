@@ -39,8 +39,12 @@ static void bl_led_set(GPIO_TypeDef *port, uint16_t pin, bool on)
 
 static void bl_putc(char c)
 {
-    uint8_t ch = (uint8_t)c;
-    (void)HAL_UART_Transmit(&huart1, &ch, 1U, 100U);
+    /* 只等发送数据寄存器空(TXE)即写入 DR, 避免 HAL_UART_Transmit 死等移位完成(TC)
+     * 阻塞 87us 导致连续接收命令行时错过下一字节产生 ORE 溢出! */
+    while ((huart1.Instance->SR & USART_SR_TXE) == 0UL)
+    {
+    }
+    huart1.Instance->DR = (uint8_t)c;
 }
 
 static void bl_puts(const char *s)
@@ -49,7 +53,10 @@ static void bl_puts(const char *s)
     {
         return;
     }
-    (void)HAL_UART_Transmit(&huart1, (uint8_t *)s, (uint16_t)strlen(s), 500U);
+    while (*s != '\0')
+    {
+        bl_putc(*s++);
+    }
 }
 
 static void bl_put_u32(uint32_t val)
@@ -92,14 +99,20 @@ static char bl_slot_char(uint32_t slot)
     return (slot == BOOT_SLOT_B) ? 'B' : 'A';
 }
 
-/* 轮询接收 1 字节(带超时与自动喂狗, 自动清 ORE 溢出标志防止串口卡死) */
+/* 轮询接收 1 字节(优先读 RXNE, 若同时伴随 ORE 则读 SR+DR 一并清错且不丢当前字节) */
 static bool bl_getc_timeout(uint8_t *out_ch, uint32_t timeout_ms)
 {
     uint32_t start = HAL_GetTick();
 
-    while ((HAL_GetTick() - start) < timeout_ms)
+    for (;;)
     {
         uint32_t sr = huart1.Instance->SR;
+
+        if ((sr & USART_SR_RXNE) != 0UL)
+        {
+            *out_ch = (uint8_t)(huart1.Instance->DR & 0xFFUL);
+            return true;
+        }
 
         if ((sr & (USART_SR_ORE | USART_SR_NE | USART_SR_FE | USART_SR_PE)) != 0UL)
         {
@@ -107,16 +120,13 @@ static bool bl_getc_timeout(uint8_t *out_ch, uint32_t timeout_ms)
             (void)dummy;
         }
 
-        if ((huart1.Instance->SR & USART_SR_RXNE) != 0UL)
+        if ((HAL_GetTick() - start) >= timeout_ms)
         {
-            *out_ch = (uint8_t)(huart1.Instance->DR & 0xFFUL);
-            return true;
+            return false;
         }
 
         bl_feed_wdg();
     }
-
-    return false;
 }
 
 static void bl_uart_flush_rx(void)
