@@ -210,7 +210,7 @@ bsp_can_event_t bsp_can_poll_recovery(void)
       {
         if (!s_isr_bus_off_flag)
         {
-          s_bus_off_start_us = bsp_timer_us_now();
+          s_bus_off_start_us = bsp_timer_get_us();
           s_bus_off_cnt++;
           (void)HAL_CAN_DeactivateNotification(&hcan1, CAN_ERR_IT_MASK);
         }
@@ -232,7 +232,7 @@ bsp_can_event_t bsp_can_poll_recovery(void)
         (void)HAL_CAN_Stop(&hcan1);
         (void)HAL_CAN_Init(&hcan1);
         (void)apply_rx_filter(s_filter_strict);
-        s_reinit_start_us = bsp_timer_us_now();
+        s_reinit_start_us = bsp_timer_get_us();
         (void)HAL_CAN_Start(&hcan1);
         (void)HAL_CAN_ActivateNotification(&hcan1, CAN_IT_RX_FIFO0_MSG_PENDING);
 
@@ -244,7 +244,7 @@ bsp_can_event_t bsp_can_poll_recovery(void)
     case BSP_CAN_REC_VERIFYING:
       if ((esr & CAN_ESR_BOFF) == 0UL)
       {
-        uint32_t now_us = bsp_timer_us_now();
+        uint32_t now_us = bsp_timer_get_us();
         s_last_clear_us = now_us - s_reinit_start_us;
         s_last_down_ms = (now_us - s_bus_off_start_us) / 1000UL;
         s_rec_ok_cnt++;
@@ -380,7 +380,7 @@ void HAL_CAN_ErrorCallback(CAN_HandleTypeDef *hcan)
     if (!s_isr_bus_off_flag && s_rec_state == BSP_CAN_REC_NORMAL)
     {
       s_isr_bus_off_flag = true;
-      s_bus_off_start_us = bsp_timer_us_now();
+      s_bus_off_start_us = bsp_timer_get_us();
       s_bus_off_cnt++;
     }
     /*
