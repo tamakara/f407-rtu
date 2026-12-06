@@ -4,6 +4,7 @@
 #include "app_rtos.h"
 #include "boot_meta.h"
 #include "bsp_adc.h"
+#include "bsp_can.h"
 #include "modbus_reg.h"
 #include "bsp_i2c.h"
 #include "bsp_io.h"
@@ -772,6 +773,71 @@ static int cmd_ota(int argc, char *argv[])
   return -1;
 }
 
+static int cmd_can(int argc, char *argv[])
+{
+  if (argc == 1 || (argc == 2 && strcmp(argv[1], "status") == 0))
+  {
+    app_rtos_can_print_status();
+    return 0;
+  }
+
+  if (argc >= 2 && strcmp(argv[1], "tx") == 0)
+  {
+    uint32_t id = 0x18FU;
+    if (argc >= 3)
+    {
+      id = (uint32_t)strtoul(argv[2], NULL, 0);
+      if (id > 0x7FFUL)
+      {
+        bsp_uart_printf("Invalid StdId (must be 0x000~0x7FF)\r\n");
+        return -1;
+      }
+    }
+    static uint8_t s_seq = 0U;
+    uint8_t payload[8] = {0xDE, 0xAD, 0xBE, 0xEF, 0xF4, 0x07, 0x00, s_seq++};
+    bool ok = bsp_can_send_std(id, payload, 8U);
+    bsp_uart_printf("[CAN-TX] ID=0x%03lX DLC=8 -> %s\r\n",
+                    (unsigned long)id,
+                    ok ? "QUEUED" : "FAIL (Bus-Off or TX full)");
+    return ok ? 0 : -1;
+  }
+
+  if (argc == 3 && strcmp(argv[1], "stream") == 0)
+  {
+    if (strcmp(argv[2], "on") == 0)
+    {
+      app_rtos_can_set_stream(true);
+      bsp_uart_printf("[CAN] 20 ms telemetry stream: ON\r\n");
+      return 0;
+    }
+    if (strcmp(argv[2], "off") == 0)
+    {
+      app_rtos_can_set_stream(false);
+      bsp_uart_printf("[CAN] 20 ms telemetry stream: OFF\r\n");
+      return 0;
+    }
+  }
+
+  if (argc == 3 && strcmp(argv[1], "filter") == 0)
+  {
+    if (strcmp(argv[2], "strict") == 0)
+    {
+      (void)bsp_can_set_filter_strict(true);
+      bsp_uart_printf("[CAN] Hardware filter: STRICT (0x200~0x20F, mask=0x7F0)\r\n");
+      return 0;
+    }
+    if (strcmp(argv[2], "all") == 0)
+    {
+      (void)bsp_can_set_filter_strict(false);
+      bsp_uart_printf("[CAN] Hardware filter: ACCEPT-ALL\r\n");
+      return 0;
+    }
+  }
+
+  bsp_uart_printf("Usage: can [status | tx [hex_id] | stream <on|off> | filter <strict|all>]\r\n");
+  return -1;
+}
+
 static int cmd_reboot(int argc, char *argv[])
 {
   (void)argc;
@@ -799,6 +865,7 @@ static const cli_cmd_t s_cmd_table[] = {
      cmd_fault},
     {"crash", "HardFault black box: crash [dump|clear]", cmd_crash},
     {"net", "Show Ethernet link, MAC and IPv4 status", cmd_net},
+    {"can", "CAN1 tools: can [status|tx [id]|stream <on|off>|filter <strict|all>]", cmd_can},
     {"ota", "A/B OTA tools: ota [info|rescue|switch <a|b> [pending]|devcrc <a|b>]", cmd_ota},
     {"reboot", "Trigger software reset", cmd_reboot},
 };

@@ -20,6 +20,7 @@ typedef enum
 #define FAULT_BIT_TASK_MISS (1UL << 2U)  /* 任务签到缺勤 */
 #define FAULT_BIT_TRANSIENT (1UL << 3U)  /* 瞬态抖动故障（退避一次即自愈） */
 #define FAULT_BIT_PERMANENT (1UL << 4U)  /* 持久/断线故障（重试超限后锁死） */
+#define FAULT_BIT_CAN_BUSOFF (1UL << 5U) /* CAN1 总线 Bus-Off 离线 */
 
 typedef struct
 {

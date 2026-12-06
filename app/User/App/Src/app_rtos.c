@@ -5,6 +5,7 @@
 #include "boot_meta.h"
 #include "boot_meta_store.h"
 #include "bsp_adc.h"
+#include "bsp_can.h"
 #include "modbus_reg.h"
 #include "bsp_crash.h"
 #include "bsp_io.h"
@@ -107,6 +108,12 @@ static fault_fsm_t s_fsm;
 static bool s_fresh_crash_boot = false;
 static uint32_t s_fresh_crash_pc = 0U;
 static bool s_ota_confirm_done = false;
+static volatile bool s_can_stream_en = true;
+
+#define CAN_ID_TELEMETRY_ADC   0x181U /* 20 ms 周期帧：4 路采样电压 mV (4 x uint16 LE) */
+#define CAN_ID_STATUS_EVENT    0x182U /* 200 ms 心跳 / 状态变化事件帧 */
+#define CAN_ID_CMD_RX          0x201U /* 上位机下行控制帧 (01=瞬态 02=清除 03=持久 AA=回环) */
+#define CAN_ID_CMD_ECHO        0x202U /* 下行 AA 回环应答帧 */
 
 static const task_meta_t s_task_list[] = {
     {"task_acq", &s_task_acq, TASK_STACK_ACQ, TASK_PRIO_ACQ},
@@ -320,6 +327,9 @@ static void task_comm_entry(void *arg)
 {
   (void)arg;
   app_rtos_snapshot_t snap;
+  uint8_t can_status_div = 0U;
+  uint16_t prev_can_fsm = 0xFFFFU;
+  uint16_t prev_can_mask = 0xFFFFU;
 
   for (;;)
   {
@@ -331,7 +341,7 @@ static void task_comm_entry(void *arg)
       }
     }
 
-    /* 阻塞等待采集队列推送快照（同步刷新共享快照 + Modbus 共享输入寄存器表） */
+    /* 阻塞等待采集队列推送快照（同步刷新共享快照 + Modbus 共享输入寄存器表 + CAN 20ms 遥测） */
     if (xQueueReceive(s_acq_queue, &snap, pdMS_TO_TICKS(100U)) == pdPASS)
     {
       if (xSemaphoreTake(s_data_mutex, pdMS_TO_TICKS(20U)) == pdPASS)
@@ -345,15 +355,19 @@ static void task_comm_entry(void *arg)
       uint16_t fsm_state_u16 = 0U;
       uint16_t fault_mask_u16 = 0U;
       uint16_t sys_flags_u16 = (APP_SLOT_ID == BOOT_SLOT_B) ? (1U << 8U) : 0U;
+      bool fsm_latched = false;
+      bool fsm_safe_out = false;
       if (fsm_lock())
       {
         fsm_state_u16 = (uint16_t)s_fsm.state;
         fault_mask_u16 = (uint16_t)(s_fsm.active_mask & 0xFFFFUL);
-        if (s_fsm.latched)
+        fsm_latched = s_fsm.latched;
+        fsm_safe_out = s_fsm.safe_output;
+        if (fsm_latched)
         {
           sys_flags_u16 |= (1U << 0U);
         }
-        if (s_fsm.safe_output)
+        if (fsm_safe_out)
         {
           sys_flags_u16 |= (1U << 1U);
         }
@@ -380,7 +394,118 @@ static void task_comm_entry(void *arg)
                                                     : s_acq_jitter.max_jitter_us);
       modbus_reg_update_inputs(in_regs);
 
+      /* Step 5: CAN 20 ms 周期遥测帧 (0x181) + 200 ms / 状态变化事件帧 (0x182) */
+      if (s_can_stream_en && !bsp_can_is_bus_off())
+      {
+        uint8_t adc_pdu[8];
+        for (uint8_t ch = 0U; ch < BSP_ADC_CH_COUNT; ch++)
+        {
+          uint16_t v = in_regs[MB_IR_CH0_MV + ch];
+          adc_pdu[ch * 2U]      = (uint8_t)(v & 0xFFU);
+          adc_pdu[ch * 2U + 1U] = (uint8_t)((v >> 8U) & 0xFFU);
+        }
+        (void)bsp_can_send_std(CAN_ID_TELEMETRY_ADC, adc_pdu, 8U);
+
+        can_status_div++;
+        bool state_changed =
+            (fsm_state_u16 != prev_can_fsm) || (fault_mask_u16 != prev_can_mask);
+        if (can_status_div >= 10U || state_changed)
+        {
+          can_status_div = 0U;
+          prev_can_fsm = fsm_state_u16;
+          prev_can_mask = fault_mask_u16;
+
+          bsp_can_stats_t cs;
+          bsp_can_get_stats(&cs);
+
+          uint8_t st_pdu[8];
+          st_pdu[0] = (uint8_t)(fsm_state_u16 & 0xFFU);
+          st_pdu[1] = (uint8_t)(fault_mask_u16 & 0xFFU);
+          st_pdu[2] = (uint8_t)((APP_SLOT_ID == BOOT_SLOT_B ? 1U : 0U) |
+                                (fsm_latched ? (1U << 4U) : 0U) |
+                                (fsm_safe_out ? (1U << 5U) : 0U));
+          st_pdu[3] = cs.tec;
+          st_pdu[4] = cs.rec;
+          st_pdu[5] = (uint8_t)((cs.ewgf ? 1U : 0U) |
+                                (cs.epvf ? 2U : 0U) |
+                                (cs.boff ? 4U : 0U));
+          st_pdu[6] = (uint8_t)(snap.seq & 0xFFUL);
+          st_pdu[7] = (uint8_t)((snap.seq >> 8U) & 0xFFUL);
+          (void)bsp_can_send_std(CAN_ID_STATUS_EVENT, st_pdu, 8U);
+        }
+      }
+
       s_queue_rx_cnt++;
+    }
+
+    /* Step 5: 非阻塞 CAN Bus-Off 监测与自恢复状态机 */
+    bsp_can_event_t can_evt = bsp_can_poll_recovery();
+    if (can_evt == BSP_CAN_EVT_BUS_OFF)
+    {
+      if (fsm_lock())
+      {
+        fault_fsm_report(&s_fsm, FAULT_BIT_CAN_BUSOFF, false);
+        fsm_unlock();
+      }
+      bsp_can_stats_t cs;
+      bsp_can_get_stats(&cs);
+      bsp_uart_printf(
+          "\r\n[CAN] BUS-OFF detected! (TEC=%u, REC=%u, LEC=%s) -> software recovery armed\r\nrtu> ",
+          (unsigned)cs.tec,
+          (unsigned)cs.rec,
+          bsp_can_lec_str(cs.lec));
+    }
+    else if (can_evt == BSP_CAN_EVT_RECOVERED)
+    {
+      if (fsm_lock())
+      {
+        fault_fsm_clear_source(&s_fsm, FAULT_BIT_CAN_BUSOFF);
+        fsm_unlock();
+      }
+      bsp_can_stats_t cs;
+      bsp_can_get_stats(&cs);
+      bsp_uart_printf(
+          "\r\n[CAN] Bus-Off RECOVERED! (down=%lu ms, clear=%lu us, retries=%lu)\r\nrtu> ",
+          (unsigned long)cs.last_down_ms,
+          (unsigned long)cs.last_clear_us,
+          (unsigned long)cs.rec_retry_cnt);
+    }
+
+    /* Step 5: 处理经硬件掩码过滤器放行的下行 CAN 帧 (0x200 ~ 0x20F) */
+    bsp_can_frame_t rx_frame;
+    while (bsp_can_pop_rx(&rx_frame))
+    {
+      bsp_uart_printf("\r\n[CAN-RX] ID=0x%03lX DLC=%u DATA=",
+                      (unsigned long)rx_frame.std_id,
+                      (unsigned)rx_frame.dlc);
+      for (uint8_t i = 0U; i < rx_frame.dlc; i++)
+      {
+        bsp_uart_printf("%02X%s",
+                        (unsigned)rx_frame.data[i],
+                        (i + 1U < rx_frame.dlc) ? " " : "");
+      }
+      bsp_uart_printf("\r\nrtu> ");
+
+      if (rx_frame.std_id == CAN_ID_CMD_RX && rx_frame.dlc >= 1U)
+      {
+        switch (rx_frame.data[0])
+        {
+          case 0x01U:
+            app_rtos_fault_inject_transient();
+            break;
+          case 0x02U:
+            app_rtos_fault_clear();
+            break;
+          case 0x03U:
+            app_rtos_fault_inject_permanent();
+            break;
+          case 0xAAU:
+            (void)bsp_can_send_std(CAN_ID_CMD_ECHO, rx_frame.data, rx_frame.dlc);
+            break;
+          default:
+            break;
+        }
+      }
     }
 
     (void)xEventGroupSetBits(s_health_eg, EVT_BIT_COMM);
@@ -624,6 +749,7 @@ void app_rtos_init(void)
 
   bool flash_ok = drv_spi_flash_init();
   bool adc_ok = app_adc_init();
+  bool can_ok = bsp_can_init();
 
   /* 3. 若刚经历 HardFault 重启，将 .noinit 遗言永久归档至 SPI Flash */
   if (flash_ok)
@@ -650,6 +776,11 @@ void app_rtos_init(void)
       "[BOOT] Reset Cause : %s (CSR=0x%08lX)\r\n",
       bsp_wdg_reset_cause_str(bsp_wdg_get_reset_cause()),
       (unsigned long)bsp_wdg_get_raw_csr());
+  bsp_uart_printf(
+      "[CAN1] 500kbps Normal (Filter 0x%03X~0x%03X, ABOM=OFF): %s\r\n",
+      (unsigned)BSP_CAN_RX_FILTER_ID,
+      (unsigned)(BSP_CAN_RX_FILTER_ID | (~BSP_CAN_RX_FILTER_MASK & 0x7FFU)),
+      can_ok ? "OK" : "FAIL");
 #if defined(APP_SIM_BAD_FW) && (APP_SIM_BAD_FW == 1)
   bsp_led_on(BSP_LED_0);
   bsp_uart_printf(
@@ -1117,4 +1248,52 @@ void app_rtos_ota_enter_rescue(void)
   bsp_uart_printf("[OTA] Entering Bootloader Rescue Shell...\r\n");
   HAL_Delay(30U);
   NVIC_SystemReset();
+}
+
+void app_rtos_can_set_stream(bool enable)
+{
+  s_can_stream_en = enable;
+}
+
+bool app_rtos_can_get_stream(void)
+{
+  return s_can_stream_en;
+}
+
+void app_rtos_can_print_status(void)
+{
+  bsp_can_stats_t cs;
+  bsp_can_get_stats(&cs);
+
+  bsp_uart_printf("================ CAN1 Status ================\r\n");
+  bsp_uart_printf("Init    : %s | 500 kbps (PSC=6, BS1=11, BS2=2, 85.7%%)\r\n",
+                  cs.initialized ? "OK" : "FAIL");
+  bsp_uart_printf("Filter  : %s | Stream(20ms): %s\r\n",
+                  cs.filter_strict ? "STRICT (0x200~0x20F, mask=0x7F0)" : "ACCEPT-ALL",
+                  s_can_stream_en ? "ON" : "OFF");
+  bsp_uart_printf("Recovery: %s | ABOM=OFF (Software Non-Blocking)\r\n",
+                  bsp_can_rec_state_str(cs.rec_state));
+  bsp_uart_printf("ESR     : 0x%08lX | TEC=%u REC=%u LEC=%s | EWGF=%u EPVF=%u BOFF=%u\r\n",
+                  (unsigned long)cs.esr_raw,
+                  (unsigned)cs.tec,
+                  (unsigned)cs.rec,
+                  bsp_can_lec_str(cs.lec),
+                  (unsigned)(cs.ewgf ? 1U : 0U),
+                  (unsigned)(cs.epvf ? 1U : 0U),
+                  (unsigned)(cs.boff ? 1U : 0U));
+  bsp_uart_printf("Traffic : tx_ok=%lu tx_fail=%lu mb_full=%lu | rx_ok=%lu rx_drop=%lu\r\n",
+                  (unsigned long)cs.tx_ok_cnt,
+                  (unsigned long)cs.tx_fail_cnt,
+                  (unsigned long)cs.tx_mb_full_cnt,
+                  (unsigned long)cs.rx_ok_cnt,
+                  (unsigned long)cs.rx_drop_cnt);
+  bsp_uart_printf("Bus-Off : count=%lu | rec_ok=%lu rec_retry=%lu err_irq=%lu\r\n",
+                  (unsigned long)cs.bus_off_cnt,
+                  (unsigned long)cs.rec_ok_cnt,
+                  (unsigned long)cs.rec_retry_cnt,
+                  (unsigned long)cs.err_irq_cnt);
+  bsp_uart_printf("LastRec : total_down=%lu ms | reinit_to_ok=%lu us\r\n",
+                  (unsigned long)cs.last_down_ms,
+                  (unsigned long)cs.last_clear_us);
+  bsp_uart_printf("=============================================\r\n");
 }

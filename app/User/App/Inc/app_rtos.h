@@ -34,4 +34,9 @@ bool app_rtos_ota_switch_slot(uint32_t target_slot, bool pending_verify);
 bool app_rtos_ota_set_devcrc(uint32_t target_slot);
 void app_rtos_ota_enter_rescue(void);
 
+/* Step 5: CAN1 周期遥测开关与状态监控 */
+void app_rtos_can_set_stream(bool enable);
+bool app_rtos_can_get_stream(void);
+void app_rtos_can_print_status(void);
+
 #endif /* APP_RTOS_H */
