@@ -1,10 +1,12 @@
 #include "app_cli.h"
 #include "app_adc.h"
+#include "app_modbus_rtu.h"
 #include "app_modbus_tcp.h"
 #include "app_rtos.h"
 #include "boot_meta.h"
 #include "bsp_adc.h"
 #include "bsp_can.h"
+#include "bsp_rs485.h"
 #include "modbus_reg.h"
 #include "bsp_i2c.h"
 #include "bsp_io.h"
@@ -838,6 +840,54 @@ static int cmd_can(int argc, char *argv[])
   return -1;
 }
 
+static int cmd_rs485(int argc, char *argv[])
+{
+  if (argc == 1 || (argc == 2 && strcmp(argv[1], "status") == 0))
+  {
+    bsp_rs485_stats_t hw;
+    app_modbus_rtu_stats_t rtu;
+    bsp_rs485_get_stats(&hw);
+    app_modbus_rtu_get_stats(&rtu);
+
+    bsp_uart_printf("=============== RS485 / Modbus RTU ===============\r\n");
+    bsp_uart_printf("UART/DE : USART3 (PB10/PB11, 115200 8N1) | DE=PG8 (TC-gated)\r\n");
+    bsp_uart_printf("Framing : TIM4 3.5T = 1750 us | Slave Addr = 0x%02X | Init=%s\r\n",
+                    (unsigned)rtu.slave_addr,
+                    hw.initialized ? "OK" : "FAIL");
+    bsp_uart_printf("RS485 HW: rx_frm=%lu tx_frm=%lu | rx_B=%lu tx_B=%lu\r\n",
+                    (unsigned long)hw.rx_frames,
+                    (unsigned long)hw.tx_frames,
+                    (unsigned long)hw.rx_bytes,
+                    (unsigned long)hw.tx_bytes);
+    bsp_uart_printf("HW Err  : hw_err=%lu ovf=%lu busy_drop=%lu\r\n",
+                    (unsigned long)hw.rx_hw_err,
+                    (unsigned long)hw.rx_ovf_err,
+                    (unsigned long)hw.rx_busy_drop);
+    bsp_uart_printf("MB-RTU  : valid=%lu rsp=%lu ex=%lu | crc_err=%lu short=%lu other=%lu\r\n",
+                    (unsigned long)rtu.rx_valid_frames,
+                    (unsigned long)rtu.tx_rsp_frames,
+                    (unsigned long)rtu.ex_frames,
+                    (unsigned long)rtu.err_crc,
+                    (unsigned long)rtu.err_short,
+                    (unsigned long)rtu.other_addr);
+    bsp_uart_printf("==================================================\r\n");
+    return 0;
+  }
+
+  if (argc == 2 && strcmp(argv[1], "tx") == 0)
+  {
+    static const uint8_t msg[] = "F407-RS485-OK\r\n";
+    bool ok = bsp_rs485_send(msg, sizeof(msg) - 1U);
+    bsp_uart_printf("[RS485] Raw TX (%u B) -> %s\r\n",
+                    (unsigned)(sizeof(msg) - 1U),
+                    ok ? "OK" : "BUSY");
+    return ok ? 0 : -1;
+  }
+
+  bsp_uart_printf("Usage: rs485 [status | tx]\r\n");
+  return -1;
+}
+
 static int cmd_reboot(int argc, char *argv[])
 {
   (void)argc;
@@ -866,6 +916,7 @@ static const cli_cmd_t s_cmd_table[] = {
     {"crash", "HardFault black box: crash [dump|clear]", cmd_crash},
     {"net", "Show Ethernet link, MAC and IPv4 status", cmd_net},
     {"can", "CAN1 tools: can [status|tx [id]|stream <on|off>|filter <strict|all>]", cmd_can},
+    {"rs485", "RS485 & Modbus RTU tools: rs485 [status|tx]", cmd_rs485},
     {"ota", "A/B OTA tools: ota [info|rescue|switch <a|b> [pending]|devcrc <a|b>]", cmd_ota},
     {"reboot", "Trigger software reset", cmd_reboot},
 };

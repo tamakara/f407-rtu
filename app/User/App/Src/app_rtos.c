@@ -1,6 +1,7 @@
 #include "app_rtos.h"
 #include "FreeRTOS.h"
 #include "app_cli.h"
+#include "app_modbus_rtu.h"
 #include "app_modbus_tcp.h"
 #include "boot_meta.h"
 #include "boot_meta_store.h"
@@ -73,6 +74,7 @@ typedef struct
 
 static TaskHandle_t s_task_acq = NULL;
 static TaskHandle_t s_task_comm = NULL;
+static TaskHandle_t s_task_rtu = NULL;
 static TaskHandle_t s_task_tcp = NULL;
 static TaskHandle_t s_task_fsm = NULL;
 static TaskHandle_t s_task_cli = NULL;
@@ -118,6 +120,7 @@ static volatile bool s_can_stream_en = true;
 static const task_meta_t s_task_list[] = {
     {"task_acq", &s_task_acq, TASK_STACK_ACQ, TASK_PRIO_ACQ},
     {"task_comm", &s_task_comm, TASK_STACK_COMM, TASK_PRIO_COMM},
+    {"task_rtu", &s_task_rtu, APP_MODBUS_RTU_STACK_W, APP_MODBUS_RTU_PRIO},
     {"task_tcp", &s_task_tcp, APP_MODBUS_TCP_STACK_W, APP_MODBUS_TCP_PRIO},
     {"task_fsm", &s_task_fsm, TASK_STACK_FSM, TASK_PRIO_FSM},
     {"task_cli", &s_task_cli, TASK_STACK_CLI, TASK_PRIO_CLI},
@@ -839,6 +842,7 @@ void app_rtos_init(void)
       NULL,
       TASK_PRIO_COMM,
       &s_task_comm);
+  s_task_rtu = app_modbus_rtu_start();
   s_task_tcp = app_modbus_tcp_start();
   (void)xTaskCreate(
       task_fsm_entry,

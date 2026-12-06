@@ -106,6 +106,8 @@ int main(void)
   MX_TIM2_Init();
   MX_IWDG_Init();
   MX_CAN1_Init();
+  MX_USART3_UART_Init();
+  MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
 
   /* USER CODE END 2 */
