@@ -60,7 +60,7 @@ void bsp_beep_toggle(void)
 
 bool bsp_key_is_pressed(bsp_key_id_t id)
 {
-  /* KEY0 (PE4) / KEY1 (PE3) 均开启内部上拉，按下接地为低电平 */
+  /* KEY0(PE4)/KEY1(PE3)/KEY2(PE2) 上拉低有效；WK_UP(PA0) 下拉高有效 */
   if (id == BSP_KEY_0)
   {
     return (HAL_GPIO_ReadPin(KEY0_GPIO_Port, KEY0_Pin) == GPIO_PIN_RESET);
@@ -68,6 +68,14 @@ bool bsp_key_is_pressed(bsp_key_id_t id)
   if (id == BSP_KEY_1)
   {
     return (HAL_GPIO_ReadPin(KEY1_GPIO_Port, KEY1_Pin) == GPIO_PIN_RESET);
+  }
+  if (id == BSP_KEY_2)
+  {
+    return (HAL_GPIO_ReadPin(KEY2_GPIO_Port, KEY2_Pin) == GPIO_PIN_RESET);
+  }
+  if (id == BSP_KEY_WKUP)
+  {
+    return (HAL_GPIO_ReadPin(WK_UP_GPIO_Port, WK_UP_Pin) == GPIO_PIN_SET);
   }
   return false;
 }
@@ -82,6 +90,14 @@ uint8_t bsp_key_poll_pressed_mask(void)
   if (bsp_key_is_pressed(BSP_KEY_1))
   {
     raw |= BSP_KEY_MASK_1;
+  }
+  if (bsp_key_is_pressed(BSP_KEY_2))
+  {
+    raw |= BSP_KEY_MASK_2;
+  }
+  if (bsp_key_is_pressed(BSP_KEY_WKUP))
+  {
+    raw |= BSP_KEY_MASK_WKUP;
   }
 
   /* 连续两次采样相同才视为稳定（配合 100 ms 轮询周期天然滤除机械抖动） */

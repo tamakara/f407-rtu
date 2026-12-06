@@ -453,7 +453,7 @@ static int cmd_adc(int argc, char *argv[])
   if (argc == 1 || (argc == 2 && strcmp(argv[1], "status") == 0))
   {
     static const char *const ch_names[BSP_ADC_CH_COUNT] = {
-        "CH0(PA5/AD1)", "CH1(PA6)    ", "CH2(PB0)    ", "CH3(PB1)    "};
+        "CH0(PA5/AD1)", "CH1(PA6/LS1)", "CH2(MCU_T)  ", "CH3(VREFINT)"};
     bsp_adc_stats_t st = {0};
     bsp_adc_get_stats(&st);
 
@@ -466,26 +466,61 @@ static int cmd_adc(int argc, char *argv[])
 
     app_rtos_snapshot_t snap = {0};
     bool has_snap = app_rtos_get_latest_snapshot(&snap);
+    app_adc_ch_data_t ch_data[BSP_ADC_CH_COUNT] = {0};
 
     for (uint8_t ch = 0U; ch < BSP_ADC_CH_COUNT; ch++)
     {
-      app_adc_ch_data_t d = {0};
       if (has_snap)
       {
-        d = snap.ch[ch];
+        ch_data[ch] = snap.ch[ch];
       }
       else
       {
-        (void)app_adc_get_ch_data(ch, &d);
+        (void)app_adc_get_ch_data(ch, &ch_data[ch]);
       }
       bsp_uart_printf("%s  %4u   %4u    %4u    %4u    %5ld mV\r\n",
                       ch_names[ch],
-                      d.raw_avg,
-                      d.flt_latest,
-                      d.raw_pp,
-                      d.flt_pp,
-                      (long)d.voltage_mv);
+                      ch_data[ch].raw_avg,
+                      ch_data[ch].flt_latest,
+                      ch_data[ch].raw_pp,
+                      ch_data[ch].flt_pp,
+                      (long)ch_data[ch].voltage_mv);
     }
+
+    /* 利用 STM32F407 出厂校准值换算实测 VDDA 与 MCU 结温 */
+    uint16_t vref_cal = *(const volatile uint16_t *)0x1FFF7A2AUL;
+    uint16_t ts_cal1  = *(const volatile uint16_t *)0x1FFF7A2CUL; /* 30 C @ 3.3V */
+    uint16_t ts_cal2  = *(const volatile uint16_t *)0x1FFF7A2EUL; /* 110 C @ 3.3V */
+    uint32_t vdda_mv = 3300UL;
+    if (ch_data[3].flt_latest > 0U)
+    {
+      if (vref_cal > 1000U && vref_cal < 2000U)
+      {
+        vdda_mv = (3300UL * (uint32_t)vref_cal) / (uint32_t)ch_data[3].flt_latest;
+      }
+      else
+      {
+        vdda_mv = (1210UL * 4095UL) / (uint32_t)ch_data[3].flt_latest;
+      }
+    }
+
+    int32_t temp_x10 = 0;
+    if (ts_cal2 > ts_cal1 && ts_cal1 > 100U && ts_cal2 < 4000U)
+    {
+      int32_t raw_t_3v3 = (int32_t)(((uint32_t)ch_data[2].flt_latest * vdda_mv) / 3300UL);
+      temp_x10 = 300 + ((raw_t_3v3 - (int32_t)ts_cal1) * 800) / ((int32_t)ts_cal2 - (int32_t)ts_cal1);
+    }
+    else
+    {
+      temp_x10 = 250 + ((ch_data[2].voltage_mv - 760) * 100) / 25;
+    }
+    int32_t t_int = temp_x10 / 10;
+    int32_t t_dec = (temp_x10 < 0) ? -(temp_x10 % 10) : (temp_x10 % 10);
+    bsp_uart_printf("Derived : VDDA = %lu mV (VREFINT_CAL=%u) | MCU Temp = %ld.%ld C\r\n",
+                    (unsigned long)vdda_mv,
+                    (unsigned)vref_cal,
+                    (long)t_int,
+                    (long)t_dec);
     return 0;
   }
 

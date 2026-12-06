@@ -12,12 +12,16 @@ typedef enum
 
 typedef enum
 {
-  BSP_KEY_0 = 0, /* PE4: 人工确认/清除故障锁死 */
-  BSP_KEY_1 = 1  /* PE3: 硬件一键故障注入 */
+  BSP_KEY_0 = 0,    /* PE4: 人工确认/清除故障锁死 (低有效) */
+  BSP_KEY_1 = 1,    /* PE3: 硬件一键注入瞬态故障 (低有效) */
+  BSP_KEY_2 = 2,    /* PE2: 硬件一键注入持久故障 (低有效) */
+  BSP_KEY_WKUP = 3  /* PA0: 一键重启进入 Bootloader 救援壳 (高有效) */
 } bsp_key_id_t;
 
-#define BSP_KEY_MASK_0 (1U << 0U)
-#define BSP_KEY_MASK_1 (1U << 1U)
+#define BSP_KEY_MASK_0    (1U << 0U)
+#define BSP_KEY_MASK_1    (1U << 1U)
+#define BSP_KEY_MASK_2    (1U << 2U)
+#define BSP_KEY_MASK_WKUP (1U << 3U)
 
 /* LED 控制（低电平点亮） */
 void bsp_led_on(bsp_led_id_t id);

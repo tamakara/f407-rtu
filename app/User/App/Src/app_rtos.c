@@ -538,17 +538,27 @@ static void task_fsm_entry(void *arg)
     vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(100U));
     sub_tick_100ms++;
 
-    /* 1. 板载按键事件处理（KEY0 清故障，KEY1 一键注入瞬态故障） */
+    /* 1. 板载按键事件处理（KEY0 清故障，KEY1 瞬态故障，KEY2 持久故障，WK_UP 进救援壳） */
     uint8_t keys = bsp_key_poll_pressed_mask();
     if ((keys & BSP_KEY_MASK_1) != 0U)
     {
       app_rtos_fault_inject_transient();
       bsp_uart_printf("\r\n[KEY1] Transient fault injected!\r\nrtu> ");
     }
+    if ((keys & BSP_KEY_MASK_2) != 0U)
+    {
+      app_rtos_fault_inject_permanent();
+      bsp_uart_printf("\r\n[KEY2] Permanent fault injected! (press KEY0 to clear)\r\nrtu> ");
+    }
     if ((keys & BSP_KEY_MASK_0) != 0U)
     {
       app_rtos_fault_clear();
       bsp_uart_printf("\r\n[KEY0] Fault manually cleared -> RUN\r\nrtu> ");
+    }
+    if ((keys & BSP_KEY_MASK_WKUP) != 0U)
+    {
+      bsp_uart_printf("\r\n[WK_UP] Entering Bootloader Rescue Shell...\r\n");
+      app_rtos_ota_enter_rescue();
     }
 
     /* 2. 推进四态故障状态机并读取当前快照 */
