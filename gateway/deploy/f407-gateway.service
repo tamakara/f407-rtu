@@ -5,7 +5,7 @@ Wants=mosquitto.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/f407_gateway --rtu-host 192.168.10.2 --rtu-port 502 --broker tcp://127.0.0.1:1883 --db /var/lib/f407-gateway/telemetry.db --interval-ms 1000
+ExecStart=/usr/local/bin/f407_gateway --device-id 0 --rtu-host 192.168.10.2 --rtu-port 502 --broker tcp://127.0.0.1:1883 --db /var/lib/f407-gateway/telemetry_0.db --interval-ms 1000
 StateDirectory=f407-gateway
 Restart=always
 RestartSec=2

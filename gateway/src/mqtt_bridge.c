@@ -11,6 +11,10 @@ struct mqtt_bridge
     MQTTClient client;
     char broker_uri[128];
     char client_id[64];
+    char topic_telemetry[96];
+    char topic_status[96];
+    char topic_cmd[96];
+    char topic_cmd_ack[96];
     mqtt_cmd_cb_t cmd_cb;
     void *user_ctx;
     pthread_mutex_t mu;
@@ -54,9 +58,10 @@ static int on_msg_arrived(void *context, char *topicName, int topicLen, MQTTClie
     return 1; /* 返回 1 表示已成功消费消息 */
 }
 
-mqtt_bridge_t *mqtt_bridge_create(const char *broker_uri, const char *client_id,
+mqtt_bridge_t *mqtt_bridge_create(const char *broker_uri, const char *device_id,
                                   mqtt_cmd_cb_t cmd_cb, void *user_ctx)
 {
+    const char *dev_id = ((device_id != NULL) && (device_id[0] != '\0')) ? device_id : "0";
     mqtt_bridge_t *mb = calloc(1U, sizeof(*mb));
     if (mb == NULL)
     {
@@ -65,8 +70,11 @@ mqtt_bridge_t *mqtt_bridge_create(const char *broker_uri, const char *client_id,
 
     snprintf(mb->broker_uri, sizeof(mb->broker_uri), "%s",
              (broker_uri != NULL) ? broker_uri : "tcp://127.0.0.1:1883");
-    snprintf(mb->client_id, sizeof(mb->client_id), "%s",
-             (client_id != NULL) ? client_id : "f407-rtu-gateway");
+    snprintf(mb->client_id, sizeof(mb->client_id), "f407-rtu-gateway-%.32s", dev_id);
+    snprintf(mb->topic_telemetry, sizeof(mb->topic_telemetry), "rtu/f407/%.32s/telemetry", dev_id);
+    snprintf(mb->topic_status, sizeof(mb->topic_status), "rtu/f407/%.32s/status", dev_id);
+    snprintf(mb->topic_cmd, sizeof(mb->topic_cmd), "rtu/f407/%.32s/cmd", dev_id);
+    snprintf(mb->topic_cmd_ack, sizeof(mb->topic_cmd_ack), "rtu/f407/%.32s/cmd_ack", dev_id);
     mb->cmd_cb = cmd_cb;
     mb->user_ctx = user_ctx;
     pthread_mutex_init(&mb->mu, NULL);
@@ -94,7 +102,7 @@ void mqtt_bridge_destroy(mqtt_bridge_t *mb)
 
     if (mqtt_bridge_is_connected(mb))
     {
-        (void)mqtt_bridge_publish_qos1(mb, MQTT_TOPIC_STATUS,
+        (void)mqtt_bridge_publish_qos1(mb, mb->topic_status,
                                        "{\"status\":\"offline\",\"reason\":\"graceful_stop\"}", true);
         (void)MQTTClient_disconnect(mb->client, 1000);
     }
@@ -118,6 +126,21 @@ bool mqtt_bridge_is_connected(mqtt_bridge_t *mb)
     return state;
 }
 
+const char *mqtt_bridge_client_id(const mqtt_bridge_t *mb)
+{
+    return (mb != NULL) ? mb->client_id : "";
+}
+
+const char *mqtt_bridge_topic_telemetry(const mqtt_bridge_t *mb)
+{
+    return (mb != NULL) ? mb->topic_telemetry : "";
+}
+
+const char *mqtt_bridge_topic_cmd_ack(const mqtt_bridge_t *mb)
+{
+    return (mb != NULL) ? mb->topic_cmd_ack : "";
+}
+
 bool mqtt_bridge_connect(mqtt_bridge_t *mb)
 {
     if (mb == NULL)
@@ -134,7 +157,7 @@ bool mqtt_bridge_connect(mqtt_bridge_t *mb)
     MQTTClient_willOptions will_opts = MQTTClient_willOptions_initializer;
 
     /* 遗嘱消息 (LWT): 当网关被 kill -9 强杀或断电时, Broker 自动广播 offline */
-    will_opts.topicName = MQTT_TOPIC_STATUS;
+    will_opts.topicName = mb->topic_status;
     will_opts.message   = "{\"status\":\"offline\",\"reason\":\"lwt\"}";
     will_opts.qos       = 1;
     will_opts.retained  = 1;
@@ -153,14 +176,14 @@ bool mqtt_bridge_connect(mqtt_bridge_t *mb)
         return false;
     }
 
-    (void)MQTTClient_subscribe(mb->client, MQTT_TOPIC_CMD, 1);
+    (void)MQTTClient_subscribe(mb->client, mb->topic_cmd, 1);
     mb->connected = true;
     pthread_mutex_unlock(&mb->mu);
 
-    (void)mqtt_bridge_publish_qos1(mb, MQTT_TOPIC_STATUS,
+    (void)mqtt_bridge_publish_qos1(mb, mb->topic_status,
                                    "{\"status\":\"online\"}", true);
-    printf("[MQTT] Connected to %s (LWT armed, subscribed '%s')\n",
-           mb->broker_uri, MQTT_TOPIC_CMD);
+    printf("[MQTT] Connected to %s as '%s' (LWT armed, subscribed '%s')\n",
+           mb->broker_uri, mb->client_id, mb->topic_cmd);
     return true;
 }
 

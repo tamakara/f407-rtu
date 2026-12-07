@@ -225,7 +225,7 @@ static void *poller_thread_fn(void *arg)
             printf("[POLLER] Exec cmd '%s' (HR[%u]=%u) -> %s\n",
                    cmd.desc, (unsigned)cmd.reg_addr, (unsigned)cmd.reg_val,
                    ok ? "OK" : "FAIL");
-            (void)mqtt_bridge_publish_qos1(gw->mqtt, MQTT_TOPIC_CMD_ACK, ack_json, false);
+            (void)mqtt_bridge_publish_qos1(gw->mqtt, mqtt_bridge_topic_cmd_ack(gw->mqtt), ack_json, false);
             if (!ok)
             {
                 break;
@@ -331,7 +331,7 @@ static void *uploader_thread_fn(void *arg)
             bool send_failed = false;
             for (size_t i = 0U; (i < n) && !g_stop_flag; i++)
             {
-                if (mqtt_bridge_publish_qos1(gw->mqtt, MQTT_TOPIC_TELEMETRY, batch[i].payload, false))
+                if (mqtt_bridge_publish_qos1(gw->mqtt, mqtt_bridge_topic_telemetry(gw->mqtt), batch[i].payload, false))
                 {
                     (void)store_sqlite_delete(gw->store, batch[i].id);
                     int64_t rem = store_sqlite_count(gw->store);
@@ -393,7 +393,7 @@ int gw_core_run(const gw_config_t *cfg)
         return 1;
     }
 
-    gw.mqtt = mqtt_bridge_create(cfg->broker_uri, "f407-rtu-gateway", on_mqtt_downlink, &gw);
+    gw.mqtt = mqtt_bridge_create(cfg->broker_uri, cfg->device_id, on_mqtt_downlink, &gw);
     if (gw.mqtt == NULL)
     {
         store_sqlite_close(gw.store);
@@ -402,9 +402,11 @@ int gw_core_run(const gw_config_t *cfg)
 
     printf("============================================================\n");
     printf("[GW] f407-rtu Linux C Edge Gateway v1.0 starting...\n");
-    printf("[GW] RTU=%s:%u | Broker=%s | DB=%s | Pending=%lld\n",
-           cfg->rtu_host, (unsigned)cfg->rtu_port, cfg->broker_uri,
-           cfg->db_path, (long long)store_sqlite_count(gw.store));
+    printf("[GW] DevID=%s | ClientID=%s | RTU=%s:%u\n",
+           cfg->device_id, mqtt_bridge_client_id(gw.mqtt),
+           cfg->rtu_host, (unsigned)cfg->rtu_port);
+    printf("[GW] Broker=%s | DB=%s | Pending=%lld\n",
+           cfg->broker_uri, cfg->db_path, (long long)store_sqlite_count(gw.store));
     printf("============================================================\n");
 
     pthread_t th_poller;

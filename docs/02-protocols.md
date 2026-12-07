@@ -61,11 +61,41 @@
 
 ## 3. Linux 边缘网关 MQTT 协议契约
 
+* **多实例隔离**：通过 `--device-id <id>`（默认 `0`）动态生成独立 `client_id`（`f407-rtu-gateway-<id>`）、本地数据库文件（`/tmp/f407_gateway_<id>.db`）与 4 路 Topic，支持单机多实例并行托管多台 RTU。
 * **QoS 与遗嘱**：所有消息采用 **QoS 1**（阻塞确认 `PUBACK` 后才删除本地 SQLite WAL 记录）；连接 Broker 时注册 **LWT 离线遗嘱**（`retain = true`）。
 
-| Topic | 方向 | 说明与载荷示例 |
+| Topic（`<id>` 默认为 `0`） | 方向 | 说明与载荷示例 |
 |---|---|---|
-| **`rtu/f407/telemetry`** | 网关 → Broker | 每 1 s 上报采集与状态快照 JSON（断网自动入 SQLite WAL，恢复后按 `id ASC` 补传） |
-| **`rtu/f407/status`** | 网关 → Broker | 上线发布 `{"status":"online"}`；进程异常崩溃由 Broker 自动广播 LWT `{"status":"offline","reason":"lwt"}` |
-| **`rtu/f407/cmd`** | 云端 → 网关 | 下行遥控命令，支持 `inject_transient`、`inject_permanent`、`clear_fault`（经主采集线程写 STM32 `HR[1]`） |
-| **`rtu/f407/cmd_ack`** | 网关 → Broker | 返回下行遥控执行结果确认 JSON |
+| **`rtu/f407/<id>/telemetry`** | 网关 → Broker | 每 1 s 上报采集与状态快照 JSON（断网自动入 SQLite WAL，恢复后按 `id ASC` 补传） |
+| **`rtu/f407/<id>/status`** | 网关 → Broker | 保留消息（`retain=true`）：上线 `{"status":"online"}`；正常退出 `{"status":"offline","reason":"graceful_stop"}`；强杀/断电由 Broker 自动广播 LWT `{"status":"offline","reason":"lwt"}` |
+| **`rtu/f407/<id>/cmd`** | 云端 → 网关 | 下行遥控命令（由 Paho 回调入内存队列，采集线程独占 Modbus Socket 写 STM32 `HR[0..2]`，延迟 ≤ 100 ms） |
+| **`rtu/f407/<id>/cmd_ack`** | 网关 → Broker | 下行遥控执行回执 JSON：`{"ok":true,"action":"alpha_x1000=250","reg":0,"val":250}` |
+
+### 3.1 上行遥测载荷示例 (`rtu/f407/<id>/telemetry`)
+
+```json
+{"ts_ms":1765000000123,"ch_mv":[1824,912,0,0],"raw":[2272,1135,0,0],"fsm":"RUN","fault_mask":0,"slot":"B","uptime_s":360,"acq_seq":36000,"max_jitter_us":18}
+```
+
+### 3.2 下行控制指令全量清单 (`rtu/f407/<id>/cmd`)
+
+网关侧执行严格白名单与数值范围校验，非法或越界 JSON 直接拦截丢弃，不透传给 STM32：
+
+| 下行 JSON 载荷 | 映射寄存器（功能码 `0x06`） | 合法范围 | STM32 执行动作 |
+|---|---|---|---|
+| `{"cmd":"inject_transient"}` | `HR[1]` = `1` | 固定关键字 | 注入瞬态故障：进入 `FAULT`，3 s 后经 `RECOVER` 自动恢复 `RUN` |
+| `{"cmd":"inject_permanent"}` | `HR[1]` = `2` | 固定关键字 | 注入永久故障：锁死 `FAULT` 并拉低继电器输出 |
+| `{"cmd":"clear_fault"}` | `HR[1]` = `3` | 固定关键字 | 远程人工清障：退出永久故障并恢复 `RUN` |
+| `{"alpha_x1000": 250}` | `HR[0]` = `<val>` | `1 ~ 1000` | 动态修改 ADC 一阶低通滤波系数（$\alpha = \text{val}/1000$） |
+| `{"alarm_thresh_mv": 2800}` | `HR[2]` = `<val>` | `0 ~ 3300` | 动态修改电压告警阈值（单位 `mV`） |
+
+#### 命令行联调示例（`mosquitto-clients`）
+```bash
+# 1) 监听 0 号机遥测、上下线状态与指令回执
+mosquitto_sub -t 'rtu/f407/0/#' -v
+
+# 2) 下发遥控命令并观察 cmd_ack 回执
+mosquitto_pub -t 'rtu/f407/0/cmd' -m '{"alpha_x1000": 250}'
+mosquitto_pub -t 'rtu/f407/0/cmd' -m '{"cmd":"inject_permanent"}'
+mosquitto_pub -t 'rtu/f407/0/cmd' -m '{"cmd":"clear_fault"}'
+```

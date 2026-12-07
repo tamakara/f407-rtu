@@ -6,6 +6,7 @@
 
 typedef struct
 {
+    const char *device_id;
     const char *rtu_host;
     uint16_t rtu_port;
     const char *broker_uri;

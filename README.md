@@ -120,7 +120,7 @@ f407-rtu/
 │       │                        # boot_meta, boot_meta_store, modbus_reg, modbus_core, modbus_rtu_crc
 │       └── App/       (Inc/Src) # app_rtos, app_adc, app_cli, app_modbus_tcp, app_modbus_rtu
 ├── gateway/                     # Linux 用户态 C11 边缘网关（GCC + CMake + systemd）
-│   ├── deploy/                  # f407-gateway.service
+│   ├── deploy/                  # f407-gateway.service（单实例） / f407-gateway@.service（多实例模板）
 │   └── src/                     # main, mb_tcp_client, store_sqlite, mqtt_bridge, gw_core
 ├── tools/                       # PC 端自动化验证脚本（串口 OTA / Modbus TCP & RTU 压测）
 │   ├── ota_send.py
@@ -151,16 +151,59 @@ cmake --preset Release-SlotB -S app
 cmake --build --preset Release-SlotB
 ```
 
-### 2. 编译与运行 Linux C 边缘网关（Ubuntu / WSL2）
+### 2. 编译、部署与使用 Linux C 边缘网关（Ubuntu / WSL2）
+
+#### (1) 安装依赖与编译
 ```bash
 sudo apt install -y build-essential cmake libsqlite3-dev libpaho-mqtt-dev mosquitto mosquitto-clients
 
-cmake --preset Release -S gateway
+cd gateway
+cmake --preset Release -S .
 cmake --build --preset Release
-./gateway/build/Release/f407_gateway \
-    --rtu-host 192.168.10.2 --rtu-port 502 \
-    --broker tcp://127.0.0.1:1883 \
-    --db /tmp/f407_gateway.db --interval-ms 1000
+```
+
+#### (2) 命令行直接运行（支持单机多实例）
+每个实例通过 `--device-id <id>`（默认 `0`）自动隔离 `client_id`（`f407-rtu-gateway-<id>`）、4 路 MQTT Topic（`rtu/f407/<id>/...`）及默认数据库路径（`/tmp/f407_gateway_<id>.db`）：
+```bash
+# 运行 0 号实例（默认连 192.168.10.2:502）
+./build/Release/f407_gateway --device-id 0 --rtu-host 192.168.10.2 --rtu-port 502 --broker tcp://127.0.0.1:1883 --interval-ms 1000
+
+# 并行托管第 2 台 RTU（1 号实例，自动使用独立 client_id / Topic / SQLite 文件）
+./build/Release/f407_gateway --device-id 1 --rtu-host 192.168.10.3 --rtu-port 502 --broker tcp://127.0.0.1:1883
+```
+
+#### (3) 安装为 `systemd` 后台守护服务
+```bash
+# 安装二进制到系统路径
+sudo install -m 755 build/Release/f407_gateway /usr/local/bin/f407_gateway
+
+# 方式 A：单实例守护（默认托管 0 号机）
+sudo cp deploy/f407-gateway.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now f407-gateway.service
+sudo journalctl -u f407-gateway.service -f
+
+# 方式 B：多实例模板守护（按编号 @0 / @1 独立启停与故障隔离）
+sudo cp deploy/f407-gateway@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo mkdir -p /etc/f407-gateway
+echo -e "RTU_HOST=192.168.10.2\nRTU_PORT=502" | sudo tee /etc/f407-gateway/rtu-0.env
+echo -e "RTU_HOST=192.168.10.3\nRTU_PORT=502" | sudo tee /etc/f407-gateway/rtu-1.env
+sudo systemctl enable --now f407-gateway@0 f407-gateway@1
+sudo journalctl -u f407-gateway@0 -f
+```
+
+#### (4) MQTT 实时监控与下行遥控快速体验
+```bash
+# 实时订阅 0 号机全部消息（遥测 / 在线状态 / 指令回执）
+mosquitto_sub -t 'rtu/f407/0/#' -v
+
+# 下发遥控指令示例（完整指令表与格式见 docs/02-protocols.md）
+mosquitto_pub -t 'rtu/f407/0/cmd' -m '{"cmd":"inject_transient"}'   # 注入瞬态故障（3s 自动恢复）
+mosquitto_pub -t 'rtu/f407/0/cmd' -m '{"cmd":"inject_permanent"}'   # 注入永久故障（锁死 FAULT + 断继电器）
+mosquitto_pub -t 'rtu/f407/0/cmd' -m '{"cmd":"clear_fault"}'        # 远程人工清障恢复 RUN
+mosquitto_pub -t 'rtu/f407/0/cmd' -m '{"alpha_x1000": 250}'         # 动态调整低通滤波系数 (1~1000)
+mosquitto_pub -t 'rtu/f407/0/cmd' -m '{"alarm_thresh_mv": 2800}'    # 动态调整电压告警阈值 (0~3300 mV)
 ```
 
 ### 3. 自动化回归测试脚本
