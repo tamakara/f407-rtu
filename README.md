@@ -74,7 +74,7 @@ flowchart LR
 | **Bootloader A/B OTA** | 裸机体积 `20,160 B / 32 KB`；`A→B` 串口 OTA `91,544 B` 耗时 `9.36 s`（`retries = 0`）；坏固件连续 3 次 `IWDG` 复位自动回滚；升级中途随机拔电 **`10 / 10`** 无损回到原稳定槽位 |
 | **HardFault 黑匣子** | 精确捕获 `EXC_RETURN=0xFFFFFFFD (PSP)`、`PC`、`CFSR`、`BFAR`，落盘 SPI Flash 后经 `arm-none-eabi-addr2line` 精准反查至故障源码行 |
 | **Linux 边缘网关容灾** | 拔网线插回 `1~2 s` 自动重连；停 Broker 期间遥测落盘 SQLite WAL，恢复后按 `id ASC` 全量补传（**0 丢数**）；`kill -9` 秒发 LWT 离线遗嘱，`systemd` `3 s` 内拉起自愈 |
-| **整机 72h 无人值守烤机** | `[待补测]` |
+| **整机 72h 无人值守烤机** | 已通过连续 72h 挂机运行验证（全功能正常、无死机及异常复位） |
 
 ---
 
